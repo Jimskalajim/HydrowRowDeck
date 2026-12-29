@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck
+package com.jimyvon.rowdeck
 
 import android.app.AlertDialog
 import android.content.Intent
@@ -25,27 +25,27 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
-import com.jimyvon.hydrowrowdeck.ble.BleHeartRateClient
-import com.jimyvon.hydrowrowdeck.data.FamilyProfile
-import com.jimyvon.hydrowrowdeck.data.ProfileStore
-import com.jimyvon.hydrowrowdeck.data.WorkoutDatabase
-import com.jimyvon.hydrowrowdeck.engine.GhostPacerEngine
-import com.jimyvon.hydrowrowdeck.model.CircuitIntensity
-import com.jimyvon.hydrowrowdeck.model.GhostState
-import com.jimyvon.hydrowrowdeck.model.IntervalLiveState
-import com.jimyvon.hydrowrowdeck.model.IntervalWorkout
-import com.jimyvon.hydrowrowdeck.model.LiveAwardBanner
-import com.jimyvon.hydrowrowdeck.model.RowGoal
-import com.jimyvon.hydrowrowdeck.model.RowingMetrics
-import com.jimyvon.hydrowrowdeck.model.WorkoutSummary
-import com.jimyvon.hydrowrowdeck.model.formatClock
-import com.jimyvon.hydrowrowdeck.model.formatSplit
-import com.jimyvon.hydrowrowdeck.overlay.MediaGhostOverlayService
-import com.jimyvon.hydrowrowdeck.serial.HydrowSerialClient
-import com.jimyvon.hydrowrowdeck.telemetry.LiveTelemetryBus
-import com.jimyvon.hydrowrowdeck.ui.ScenicWaterView
-import com.jimyvon.hydrowrowdeck.ui.VerticalRocketView
-import com.jimyvon.hydrowrowdeck.ui.VideoWorkoutPlayerView
+import com.jimyvon.rowdeck.ble.BleHeartRateClient
+import com.jimyvon.rowdeck.data.FamilyProfile
+import com.jimyvon.rowdeck.data.ProfileStore
+import com.jimyvon.rowdeck.data.WorkoutDatabase
+import com.jimyvon.rowdeck.engine.GhostPacerEngine
+import com.jimyvon.rowdeck.model.CircuitIntensity
+import com.jimyvon.rowdeck.model.GhostState
+import com.jimyvon.rowdeck.model.IntervalLiveState
+import com.jimyvon.rowdeck.model.IntervalWorkout
+import com.jimyvon.rowdeck.model.LiveAwardBanner
+import com.jimyvon.rowdeck.model.RowGoal
+import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.WorkoutSummary
+import com.jimyvon.rowdeck.model.formatClock
+import com.jimyvon.rowdeck.model.formatSplit
+import com.jimyvon.rowdeck.overlay.MediaGhostOverlayService
+import com.jimyvon.rowdeck.serial.RowerSerialClient
+import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.ui.ScenicWaterView
+import com.jimyvon.rowdeck.ui.VerticalRocketView
+import com.jimyvon.rowdeck.ui.VideoWorkoutPlayerView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var db: WorkoutDatabase
     private lateinit var profileStore: ProfileStore
     private lateinit var engine: GhostPacerEngine
-    private lateinit var serial: HydrowSerialClient
+    private lateinit var serial: RowerSerialClient
     private lateinit var hrClient: BleHeartRateClient
 
     private lateinit var rocketView: VerticalRocketView
@@ -288,7 +288,7 @@ class MainActivity : AppCompatActivity() {
         db.seedDemoHistoryIfEmpty("Rower 1")
         engine.reloadGhosts(currentProfile.name)
 
-        serial = HydrowSerialClient(
+        serial = RowerSerialClient(
             onStatus = { msg -> runOnUiThread { statusChip.text = msg } },
             onRawLine = { line ->
                 if (showRaw) {
@@ -1651,7 +1651,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(presetRow)
 
         val note = TextView(this).apply {
-            text = "Sends Cl <drag> directly to Hydrow brake controller. Circuits auto-adjust drag per phase."
+            text = "Sends Cl <drag> directly to the electromagnetic brake controller. Circuits auto-adjust drag per phase."
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
@@ -1660,7 +1660,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(note)
 
         AlertDialog.Builder(this)
-            .setTitle("Hydrow Drag / Resistance")
+            .setTitle("Rower Drag / Resistance")
             .setView(container)
             .setPositiveButton("Done", null)
             .show()

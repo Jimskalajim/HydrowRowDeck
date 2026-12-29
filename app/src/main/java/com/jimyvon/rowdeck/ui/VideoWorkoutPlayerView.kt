@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.ui
+package com.jimyvon.rowdeck.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -17,14 +17,14 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.jimyvon.hydrowrowdeck.model.IntervalLiveState
-import com.jimyvon.hydrowrowdeck.model.RowingMetrics
-import com.jimyvon.hydrowrowdeck.model.formatClock
-import com.jimyvon.hydrowrowdeck.model.formatSplit
+import com.jimyvon.rowdeck.model.IntervalLiveState
+import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.formatClock
+import com.jimyvon.rowdeck.model.formatSplit
 
 /**
  * Full-screen embedded YouTube IFrame Player with a translucent live RowDeck HUD
- * that locks Circuit phase timing and Hydrow electromagnetic drag directly to
+ * that locks Circuit phase timing and electromagnetic drag directly to
  * YouTube's real playback timestamp (even across pause, buffer, or scrub).
  */
 class VideoWorkoutPlayerView(

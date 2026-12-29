@@ -1,8 +1,8 @@
-package com.jimyvon.hydrowrowdeck.serial
+package com.jimyvon.rowdeck.serial
 
 import android.util.Log
-import com.jimyvon.hydrowrowdeck.model.RowingMetrics
-import com.jimyvon.hydrowrowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
- * Direct Hydrow Origin (/dev/ttyS1 -> /dev/ttyMT1) serial reader.
+ * Direct serial-bus rower (/dev/ttyS1 -> /dev/ttyMT1) telemetry reader.
  * Verified format (921600 baud, 8N1, raw mode, \r-delimited ASCII @ ~120 Hz):
  *   di2 <deltaMeters> <handleForce> <driveWatts> <handlePosM> <sampleIdx>
  *   ds2 <catchPosM> <finishPosM> <strokeDistM> <strokeAvgWatts> <startIdx> <endIdx> <strokeCount>
@@ -18,7 +18,7 @@ import kotlin.math.abs
  *
  * No AccessibilityService, no Jetpack Compose overhead, zero scraping.
  */
-class HydrowSerialClient(
+class RowerSerialClient(
     private val onStatus: (String) -> Unit,
     private val onRawLine: (String) -> Unit,
     private val onDragFactor: (Double) -> Unit,
@@ -54,7 +54,7 @@ class HydrowSerialClient(
         sessionStartMs = System.currentTimeMillis()
         readerThread = Thread({
             readLoop()
-        }, "HydrowSerialReader").apply {
+        }, "RowerSerialReader").apply {
             isDaemon = true
             start()
         }
@@ -87,10 +87,10 @@ class HydrowSerialClient(
     }
 
     /**
-     * Hardware drag-write for Hydrow electromagnetic brake (/dev/ttyS1).
+     * Hardware drag-write for electromagnetic brake (/dev/ttyS1).
      * Protocol (921600 baud, 8N1, <LF><CR> terminated):
      *   TX: "Cl <drag>\n\r"  ->  RX: "Rl <drag>\n\r"
-     * Clamps to safe Hydrow range (50..300; water feel = 104).
+     * Clamps to safe controller range (50..300; water feel = 104).
      */
     fun setDrag(targetDrag: Int): Boolean {
         val clamped = targetDrag.coerceIn(50, 300)
@@ -133,7 +133,7 @@ class HydrowSerialClient(
                     Log.e(TAG, "su TX failed for '$clean'", e)
                 }
             }
-        }, "HydrowSerialTx").apply {
+        }, "RowerSerialTx").apply {
             isDaemon = true
             start()
         }
@@ -143,7 +143,7 @@ class HydrowSerialClient(
     private fun readLoop() {
         var stream: InputStream? = null
         try {
-            // Try direct open first (/dev/ttyS1 is crw-rw-rw- on Hydrow Origin)
+            // Try direct open first (/dev/ttyS1 is crw-rw-rw-)
             stream = openDirect() ?: openViaSu()
             if (stream == null) {
                 onStatus("Serial unavailable (stop Catch first?)")
@@ -263,7 +263,7 @@ class HydrowSerialClient(
                         currentSpm = if (currentSpm == 0) {
                             Math.round(instantSpm).toInt()
                         } else {
-                            // Smooth 2-stroke blend like stock Hydrow s/m
+                            // Smooth 2-stroke blend for steady s/m readout
                             Math.round(currentSpm * 0.35 + instantSpm * 0.65).toInt()
                         }
                     }
@@ -302,7 +302,7 @@ class HydrowSerialClient(
                         if (smoothedSpeedMps < 0.05) smoothedSpeedMps = 0.0
                     }
 
-                    // Drop s/m cleanly to 0 if no stroke for > 5 seconds (matches stock Hydrow)
+                    // Drop s/m cleanly to 0 if no stroke for > 5 seconds
                     if (lastStrokeTimeMs > 0L && now - lastStrokeTimeMs > 5000L) {
                         currentSpm = 0
                     }

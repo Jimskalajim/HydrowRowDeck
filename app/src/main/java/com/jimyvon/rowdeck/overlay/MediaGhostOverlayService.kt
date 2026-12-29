@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.overlay
+package com.jimyvon.rowdeck.overlay
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -21,12 +21,12 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.jimyvon.hydrowrowdeck.MainActivity
-import com.jimyvon.hydrowrowdeck.model.RowGoal
-import com.jimyvon.hydrowrowdeck.model.formatClock
-import com.jimyvon.hydrowrowdeck.model.formatSplit
-import com.jimyvon.hydrowrowdeck.telemetry.LiveTelemetryBus
-import com.jimyvon.hydrowrowdeck.ui.VerticalRocketView
+import com.jimyvon.rowdeck.MainActivity
+import com.jimyvon.rowdeck.model.RowGoal
+import com.jimyvon.rowdeck.model.formatClock
+import com.jimyvon.rowdeck.model.formatSplit
+import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.ui.VerticalRocketView
 
 /**
  * Ultra-lightweight translucent Ghost Rocket HUD floating on top of full-screen
@@ -405,8 +405,8 @@ class MediaGhostOverlayService : Service() {
         private const val TAG = "RowDeckGhostHUD"
         private const val CHANNEL_ID = "rowdeck_ghost_hud"
         private const val NOTIF_ID = 1042
-        const val ACTION_SHOW = "com.jimyvon.hydrowrowdeck.SHOW_GHOST_HUD"
-        const val ACTION_HIDE = "com.jimyvon.hydrowrowdeck.HIDE_GHOST_HUD"
+        const val ACTION_SHOW = "com.jimyvon.rowdeck.SHOW_GHOST_HUD"
+        const val ACTION_HIDE = "com.jimyvon.rowdeck.HIDE_GHOST_HUD"
         const val EXTRA_MEDIA_PACKAGE = "extra_media_package"
 
         fun show(context: Context, mediaPackage: String? = null) {

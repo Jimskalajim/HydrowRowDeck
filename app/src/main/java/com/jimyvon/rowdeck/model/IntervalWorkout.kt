@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.model
+package com.jimyvon.rowdeck.model
 
 /**
  * Single timed segment inside a Circuit / Interval workout.
@@ -47,7 +47,7 @@ enum class CircuitIntensity(val label: String, val badge: String) {
 
 /**
  * Structured multi-phase Circuit / Interval workout preset with automatic
- * per-phase Hydrow electromagnetic drag targets.
+ * per-phase electromagnetic drag targets.
  */
 data class IntervalWorkout(
     val id: String,

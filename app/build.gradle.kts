@@ -4,12 +4,12 @@ plugins {
 }
 
 android {
-    namespace = "com.jimyvon.hydrowrowdeck"
+    namespace = "com.jimyvon.rowdeck"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.jimyvon.hydrowrowdeck"
-        minSdk = 29 // Matches Hydrow Origin (Android 10 / SDK 29)
+        applicationId = "com.jimyvon.rowdeck"
+        minSdk = 29 // Android 10 / SDK 29
         targetSdk = 34
         versionCode = 3
         versionName = "0.3.0"

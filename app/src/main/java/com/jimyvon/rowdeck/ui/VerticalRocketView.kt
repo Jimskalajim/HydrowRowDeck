@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.ui
+package com.jimyvon.rowdeck.ui
 
 import android.content.Context
 import android.graphics.Canvas
@@ -11,8 +11,8 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.View
-import com.jimyvon.hydrowrowdeck.model.GhostState
-import com.jimyvon.hydrowrowdeck.model.LiveAwardBanner
+import com.jimyvon.rowdeck.model.GhostState
+import com.jimyvon.rowdeck.model.LiveAwardBanner
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin

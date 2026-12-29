@@ -1,13 +1,13 @@
-package com.jimyvon.hydrowrowdeck.data
+package com.jimyvon.rowdeck.data
 
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import com.jimyvon.hydrowrowdeck.model.AwardBadge
-import com.jimyvon.hydrowrowdeck.model.ProfileStats
-import com.jimyvon.hydrowrowdeck.model.WorkoutSample
-import com.jimyvon.hydrowrowdeck.model.WorkoutSession
+import com.jimyvon.rowdeck.model.AwardBadge
+import com.jimyvon.rowdeck.model.ProfileStats
+import com.jimyvon.rowdeck.model.WorkoutSample
+import com.jimyvon.rowdeck.model.WorkoutSession
 import java.util.Calendar
 
 /**

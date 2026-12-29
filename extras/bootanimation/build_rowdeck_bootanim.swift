@@ -234,7 +234,7 @@ func makeSubtitle() -> NSAttributedString {
         .foregroundColor: NSColor(calibratedRed: 148/255, green: 163/255, blue: 184/255, alpha: 1.0),
         .kern: 10.0
     ]
-    return NSAttributedString(string: "HYDROW PERFORMANCE CONSOLE", attributes: attrs)
+    return NSAttributedString(string: "ROWING PERFORMANCE CONSOLE", attributes: attrs)
 }
 
 let wordmarkAttr = makeWordmark()

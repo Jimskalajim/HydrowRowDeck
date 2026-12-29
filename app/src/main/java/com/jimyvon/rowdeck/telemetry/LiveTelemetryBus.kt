@@ -1,11 +1,11 @@
-package com.jimyvon.hydrowrowdeck.telemetry
+package com.jimyvon.rowdeck.telemetry
 
-import com.jimyvon.hydrowrowdeck.model.GhostState
-import com.jimyvon.hydrowrowdeck.model.HeartRateState
-import com.jimyvon.hydrowrowdeck.model.IntervalLiveState
-import com.jimyvon.hydrowrowdeck.model.LiveAwardBanner
-import com.jimyvon.hydrowrowdeck.model.RowGoal
-import com.jimyvon.hydrowrowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.GhostState
+import com.jimyvon.rowdeck.model.HeartRateState
+import com.jimyvon.rowdeck.model.IntervalLiveState
+import com.jimyvon.rowdeck.model.LiveAwardBanner
+import com.jimyvon.rowdeck.model.RowGoal
+import com.jimyvon.rowdeck.model.RowingMetrics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

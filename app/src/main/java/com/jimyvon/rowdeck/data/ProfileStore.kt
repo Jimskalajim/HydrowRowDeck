@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.data
+package com.jimyvon.rowdeck.data
 
 import android.content.Context
 

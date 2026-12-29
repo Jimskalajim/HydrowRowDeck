@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HydrowRowDeck"
+rootProject.name = "RowDeck"
 include(":app")

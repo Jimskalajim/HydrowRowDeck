@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.model
+package com.jimyvon.rowdeck.model
 
 import android.graphics.Color
 

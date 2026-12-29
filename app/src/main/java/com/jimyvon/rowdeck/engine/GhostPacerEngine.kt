@@ -1,13 +1,13 @@
-package com.jimyvon.hydrowrowdeck.engine
+package com.jimyvon.rowdeck.engine
 
-import com.jimyvon.hydrowrowdeck.data.WorkoutDatabase
-import com.jimyvon.hydrowrowdeck.model.AwardBadge
-import com.jimyvon.hydrowrowdeck.model.GhostState
-import com.jimyvon.hydrowrowdeck.model.RowGoal
-import com.jimyvon.hydrowrowdeck.model.RowingMetrics
-import com.jimyvon.hydrowrowdeck.model.WorkoutSample
-import com.jimyvon.hydrowrowdeck.model.WorkoutSession
-import com.jimyvon.hydrowrowdeck.model.WorkoutSummary
+import com.jimyvon.rowdeck.data.WorkoutDatabase
+import com.jimyvon.rowdeck.model.AwardBadge
+import com.jimyvon.rowdeck.model.GhostState
+import com.jimyvon.rowdeck.model.RowGoal
+import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.WorkoutSample
+import com.jimyvon.rowdeck.model.WorkoutSession
+import com.jimyvon.rowdeck.model.WorkoutSummary
 import kotlin.math.sin
 
 /**

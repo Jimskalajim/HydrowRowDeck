@@ -1,6 +1,6 @@
-# RowDeck — Native Hydrow Origin Performance Console
+# RowDeck — Native Android Rowing Performance Console
 
-An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built for the rooted **Hydrow Origin** (`foenix_h`, Android 10 / 1.9 GB RAM). RowDeck talks directly to the Hydrow's electromagnetic brake controller over `/dev/ttyS1`—no Jetpack Compose overhead, no AccessibilityService scraping, and no virtual display lag.
+An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built for rooted Android 10 serial-bus magnetic rowing consoles (`foenix_h`, Android 10 / 1.9 GB RAM). RowDeck talks directly to the electromagnetic brake controller over `/dev/ttyS1`—no Jetpack Compose overhead, no AccessibilityService scraping, and no virtual display lag.
 
 ## Features
 
@@ -15,7 +15,7 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
   - **🎬 RowBeats 20/40 (Video, 33 min)** — 1-tap ad-free SmartTube launch skipping straight to warmup (`2:01`) with 27× (20s Blast / 40s Cruise) + auto-drag and a **`⏱ SYNC NOW`** button on the floating Ghost HUD
   - **🎬 RowBeats Onslaught (Video, 23 min)** — 1-tap ad-free SmartTube launch skipping to warmup (`1:52`) + 15× (40s Push / 20s Glide) + auto-drag
   - **🎬 Tech House 60/20 (Video, 20 min)** — 1-tap ad-free SmartTube launch (`0:00`) + 15× (60s Drive / 20s Float) + auto-drag
-  - Automatically shifts Hydrow drag on every phase transition and restores your base drag when the workout ends.
+  - Automatically shifts electromagnetic drag on every phase transition and restores your base drag when the workout ends.
 - **Scenic 1-Tap Just Row (`Maligne Lake`, 60 min):** Choosing **Just Row** under `GOAL` automatically starts your session and launches a 60-minute, no-talking 4K scenic row across Maligne Lake in SmartTube (skipping straight to the water at `0:10`) with your floating Ghost HUD and live heart rate overlaid.
 - **Ghost Rocket & Scenic Water Race Views:** Smooth flywheel glide physics, combo cruise + afterburner rocket exhaust, live racing against your **Yesterday** and **Rolling Average** ghosts, mid-row award banners, and post-row Mission Complete medal summaries.
 - **Bluetooth LE Heart Rate Monitor (`0x180D`) & Apple Watch Support:** Tap the **`♥ HR (TAP)`** card to scan and pair any standard BLE heart rate monitor—including **Apple Watch** (via free BLE bridge apps like **HeartCast** or **Echo**), chest straps (Polar, Wahoo, Coospo), armbands, and Garmin Broadcast. Shows live BPM + color-coded HR zones (`Z1`–`Z5`) on both the main dashboard and the floating Ghost HUD, remembers your device for auto-reconnect, and logs Avg/Max HR to workout summaries and history.
@@ -23,7 +23,7 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
 - **Family Profiles & Opt-In Family Board:** Instant 1-tap profile switching with per-person ghosts, streaks, PRs, Trophy Shelf, and an opt-in 7-day Family Board tucked inside `HISTORY`.
 - **Home Launcher & Smart Idle Sleep:** Registered as `CATEGORY_HOME` (`singleTask`) to boot straight into RowDeck, holding the screen awake only while actively rowing (+30s) so Android's idle sleep timeout turns the panel off cleanly.
 
-## Verified Hydrow Origin Serial Protocol (`/dev/ttyS1`)
+## Verified Serial Protocol (`/dev/ttyS1`)
 
 - **Port:** `/dev/ttyS1` (symlinked at `/dev/ttyMT1`)
 - **Settings:** `921600` baud, `8N1`, raw mode, `<LF><CR>` (`\n\r`) terminated ASCII
@@ -41,15 +41,15 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
 ## Build & Install
 
 1. Open the project in **Android Studio** (or build with `./gradlew assembleDebug`).
-2. Install onto a rooted Hydrow Origin over ADB (and enable Bluetooth + Android 10 BLE scan permission for Heart Rate monitors):
+2. Install onto your rooted Android 10 rowing console over ADB (and enable Bluetooth + Android 10 BLE scan permission for Heart Rate monitors):
    ```bash
    adb install -r app/build/outputs/apk/debug/app-debug.apk
-   adb shell pm grant com.jimyvon.hydrowrowdeck android.permission.ACCESS_FINE_LOCATION
+   adb shell pm grant com.jimyvon.rowdeck android.permission.ACCESS_FINE_LOCATION
    adb shell svc bluetooth enable
    ```
 3. *(Optional)* Set RowDeck as the default Home launcher and enable 5-minute idle screen sleep:
    ```bash
-   adb shell cmd package set-home-activity com.jimyvon.hydrowrowdeck/.MainActivity
+   adb shell cmd package set-home-activity com.jimyvon.rowdeck/.MainActivity
    adb shell settings put global stay_on_while_plugged_in 0
    adb shell settings put system screen_off_timeout 300000
    ```
@@ -57,8 +57,8 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
 
 ## Notes
 
-- Requires a rooted Hydrow Origin with Magisk (`su`) for serial writes (if SELinux blocks direct app writes to `/dev/ttyS1`) and force-stopping streaming apps on return.
-- Hardware warranty and safety disclaimer: modifying a rooted rowing machine and sending raw serial commands is at your own risk. RowDeck clamps all drag writes to Hydrow's safe `50–300` range.
+- Requires a rooted Android 10 console with Magisk (`su`) for serial writes (if SELinux blocks direct app writes to `/dev/ttyS1`) and force-stopping streaming apps on return.
+- **Disclaimer:** RowDeck is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by any rowing machine manufacturer. Modifying hardware and sending raw serial commands is at your own risk; RowDeck clamps all drag writes to the `50–300` range.
 
 ## License
 

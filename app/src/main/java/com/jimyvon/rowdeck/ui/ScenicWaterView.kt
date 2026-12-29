@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.ui
+package com.jimyvon.rowdeck.ui
 
 import android.content.Context
 import android.graphics.Canvas
@@ -9,12 +9,12 @@ import android.graphics.Path
 import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.View
-import com.jimyvon.hydrowrowdeck.model.GhostState
+import com.jimyvon.rowdeck.model.GhostState
 import kotlin.math.sin
 
 /**
  * Lightweight hardware-accelerated 2D scenic lake & ghost boat renderer
- * tuned for the Hydrow Origin GPU (Android 10 / 160 dpi).
+ * tuned for embedded Android 10 / 160 dpi rowing console GPUs.
  */
 class ScenicWaterView @JvmOverloads constructor(
     context: Context,

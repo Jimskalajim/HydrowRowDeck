@@ -1,4 +1,4 @@
-package com.jimyvon.hydrowrowdeck.ble
+package com.jimyvon.rowdeck.ble
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -21,8 +21,8 @@ import android.os.Looper
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.jimyvon.hydrowrowdeck.model.HeartRateState
-import com.jimyvon.hydrowrowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.model.HeartRateState
+import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
 import java.util.UUID
 
 /**
