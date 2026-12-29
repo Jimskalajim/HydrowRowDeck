@@ -1,6 +1,7 @@
 package com.jimyvon.hydrowrowdeck.telemetry
 
 import com.jimyvon.hydrowrowdeck.model.GhostState
+import com.jimyvon.hydrowrowdeck.model.HeartRateState
 import com.jimyvon.hydrowrowdeck.model.IntervalLiveState
 import com.jimyvon.hydrowrowdeck.model.LiveAwardBanner
 import com.jimyvon.hydrowrowdeck.model.RowGoal
@@ -11,8 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Shared in-process bus carrying live serial metrics, computed GhostState,
- * active goal, active interval state, and mid-row award banners between
- * MainActivity and MediaGhostOverlayService.
+ * active goal, active interval state, heart rate state, and mid-row award banners
+ * between MainActivity and MediaGhostOverlayService.
  */
 object LiveTelemetryBus {
     private val _liveMetrics = MutableStateFlow(RowingMetrics())
@@ -35,6 +36,9 @@ object LiveTelemetryBus {
 
     private val _circuitSyncTrigger = MutableStateFlow(0L)
     val circuitSyncTrigger: StateFlow<Long> = _circuitSyncTrigger.asStateFlow()
+
+    private val _heartRate = MutableStateFlow(HeartRateState())
+    val heartRate: StateFlow<HeartRateState> = _heartRate.asStateFlow()
 
     fun publish(metrics: RowingMetrics) {
         _liveMetrics.value = metrics
@@ -62,5 +66,9 @@ object LiveTelemetryBus {
 
     fun triggerCircuitSync() {
         _circuitSyncTrigger.value = System.currentTimeMillis()
+    }
+
+    fun publishHeartRate(state: HeartRateState) {
+        _heartRate.value = state
     }
 }

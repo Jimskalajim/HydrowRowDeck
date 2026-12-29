@@ -79,6 +79,36 @@ data class LiveAwardBanner(
     val durationMs: Long = 3500L
 )
 
+/** Live Bluetooth LE Heart Rate Monitor (0x180D) state. */
+data class HeartRateState(
+    val bpm: Int = 0,
+    val connected: Boolean = false,
+    val deviceName: String = "",
+    val status: String = "Not connected",
+    val updatedAtMs: Long = 0L
+) {
+    /** Approximate 5-zone intensity label for quick visual feedback. */
+    val zoneLabel: String
+        get() = when {
+            bpm <= 0 -> ""
+            bpm < 110 -> "Z1"
+            bpm < 130 -> "Z2"
+            bpm < 150 -> "Z3"
+            bpm < 168 -> "Z4"
+            else -> "Z5"
+        }
+
+    val zoneColorHex: String
+        get() = when {
+            bpm <= 0 -> "#94A3B8"
+            bpm < 110 -> "#38BDF8"
+            bpm < 130 -> "#4ADE80"
+            bpm < 150 -> "#FACC15"
+            bpm < 168 -> "#FB923C"
+            else -> "#F43F5E"
+        }
+}
+
 /** Summary shown in the finish-line Mission Complete card. */
 data class WorkoutSummary(
     val sessionId: Long,
@@ -89,7 +119,9 @@ data class WorkoutSummary(
     val goalLabel: String,
     val badges: List<AwardBadge>,
     val streakDays: Int,
-    val weeklyMeters: Double
+    val weeklyMeters: Double,
+    val avgHr: Int = 0,
+    val maxHr: Int = 0
 )
 
 /** Lifetime trophy-shelf stats for the active profile. */
@@ -117,7 +149,9 @@ data class WorkoutSession(
     val durationSeconds: Double,
     val totalDistanceMeters: Double,
     val avgSplitSecondsPer500m: Double,
-    val badgesCsv: String = ""
+    val badgesCsv: String = "",
+    val avgHr: Int = 0,
+    val maxHr: Int = 0
 ) {
     val badges: List<AwardBadge>
         get() = AwardBadge.parseCsv(badgesCsv)

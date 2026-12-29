@@ -2,6 +2,7 @@ package com.jimyvon.hydrowrowdeck
 
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -23,6 +24,8 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import com.jimyvon.hydrowrowdeck.ble.BleHeartRateClient
 import com.jimyvon.hydrowrowdeck.data.FamilyProfile
 import com.jimyvon.hydrowrowdeck.data.ProfileStore
 import com.jimyvon.hydrowrowdeck.data.WorkoutDatabase
@@ -60,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
     private lateinit var engine: GhostPacerEngine
     private lateinit var serial: HydrowSerialClient
+    private lateinit var hrClient: BleHeartRateClient
 
     private lateinit var rocketView: VerticalRocketView
     private lateinit var waterView: ScenicWaterView
@@ -82,6 +86,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var metricDist: TextView
     private lateinit var metricSpm: TextView
     private lateinit var metricDrag: TextView
+    private lateinit var metricHr: TextView
+    private lateinit var metricHrLabel: TextView
     private lateinit var metricClock: TextView
     private lateinit var metricClockLabel: TextView
     private lateinit var startStopBtn: TextView
@@ -113,9 +119,13 @@ class MainActivity : AppCompatActivity() {
     private var lastRowActivityMs = 0L
     private var screenHeldAwake = false
 
-    // Per-row award tracking state
+    // Per-row award & HR tracking state
     private var latestMetrics: RowingMetrics = RowingMetrics()
     private var peakWattsThisRow = 0
+    private var hrSumThisRow = 0L
+    private var hrSamplesThisRow = 0
+    private var maxHrThisRow = 0
+    private var lastHrSampleMs = 0L
     private var wasAheadOfAvg = false
     private var wasAheadOfYest = false
     private var lastAvgBannerMs = 0L
@@ -187,8 +197,16 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            val hr = LiveTelemetryBus.heartRate.value
+            val nowSampleMs = System.currentTimeMillis()
             if (engine.isRacing) {
                 evaluateLiveAwards(state)
+                if (hr.bpm > 0 && nowSampleMs - lastHrSampleMs >= 1000L) {
+                    lastHrSampleMs = nowSampleMs
+                    hrSumThisRow += hr.bpm
+                    hrSamplesThisRow++
+                    if (hr.bpm > maxHrThisRow) maxHrThisRow = hr.bpm
+                }
             }
 
             if (isInForeground) {
@@ -204,6 +222,19 @@ class MainActivity : AppCompatActivity() {
                 metricDist.text = "%.0f m".format(m.distanceMeters)
                 metricSpm.text = "${m.spm} s/m"
                 metricDrag.text = if (lastDrag > 0.0) "%.0f ▾".format(lastDrag) else "$manualTargetDrag ▾"
+                if (hr.bpm > 0) {
+                    metricHrLabel.text = if (hr.zoneLabel.isNotEmpty()) "♥ HR • ${hr.zoneLabel}" else "♥ HR"
+                    metricHr.text = "${hr.bpm} ▾"
+                    metricHr.setTextColor(Color.parseColor(hr.zoneColorHex))
+                } else if (hr.connected) {
+                    metricHrLabel.text = "♥ HR (LINKED)"
+                    metricHr.text = "-- ▾"
+                    metricHr.setTextColor(Color.parseColor("#38BDF8"))
+                } else {
+                    metricHrLabel.text = "♥ HR (TAP)"
+                    metricHr.text = "-- ▾"
+                    metricHr.setTextColor(Color.parseColor("#94A3B8"))
+                }
 
                 if (activeGoal.type == RowGoal.GoalType.TIME) {
                     val rem = (activeGoal.targetSeconds - m.elapsedSeconds).coerceAtLeast(0.0)
@@ -268,10 +299,13 @@ class MainActivity : AppCompatActivity() {
             onStrokeCount = { cnt -> lastStrokeCount = cnt }
         )
 
+        hrClient = BleHeartRateClient(this)
+
         setContentView(buildRoot())
         applyProfile(currentProfile, showToast = false)
         applyGoal(activeGoal)
         serial.start(currentProfile.name)
+        hrClient.autoReconnectSavedIfReady()
     }
 
     override fun onResume() {
@@ -308,6 +342,9 @@ class MainActivity : AppCompatActivity() {
         MediaGhostOverlayService.hide(this)
         handler.removeCallbacks(uiTick)
         serial.stop()
+        if (::hrClient.isInitialized) {
+            hrClient.shutdown()
+        }
         super.onDestroy()
     }
 
@@ -399,6 +436,11 @@ class MainActivity : AppCompatActivity() {
         metricDrag = addMetricCard(metricsRow, "DRAG (TAP)", "$manualTargetDrag ▾", "#38BDF8") {
             showDragControlDialog()
         }
+        val hrPair = addMetricCardWithLabel(metricsRow, "♥ HR (TAP)", "-- ▾", "#94A3B8") {
+            openHeartRatePickerWithPermission()
+        }
+        metricHrLabel = hrPair.first
+        metricHr = hrPair.second
         root.addView(metricsRow)
 
         // Collapsible Circuit / Interval Trainer cue strip (visible only when a Circuit is selected)
@@ -823,6 +865,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun resetAwardTrackers() {
         peakWattsThisRow = 0
+        hrSumThisRow = 0L
+        hrSamplesThisRow = 0
+        maxHrThisRow = 0
+        lastHrSampleMs = 0L
         wasAheadOfAvg = false
         wasAheadOfYest = false
         lastAvgBannerMs = 0L
@@ -1079,15 +1125,21 @@ class MainActivity : AppCompatActivity() {
             when (g.type) {
                 RowGoal.GoalType.DISTANCE -> "🏁 Distance: ${g.label}"
                 RowGoal.GoalType.TIME -> "⏱ Time: ${g.label}"
-                RowGoal.GoalType.OPEN -> "🌊 ${g.label} (Open Pace)"
+                RowGoal.GoalType.OPEN -> "🌊 ${g.label} (Scenic Maligne Lake Video)"
             }
         }.toTypedArray()
 
         AlertDialog.Builder(this)
             .setTitle("Choose Row Goal")
             .setItems(labels) { _, which ->
-                applyGoal(RowGoal.PRESETS[which], clearCircuit = true)
-                Toast.makeText(this, "Goal set: ${activeGoal.label}", Toast.LENGTH_SHORT).show()
+                val chosen = RowGoal.PRESETS[which]
+                applyGoal(chosen, clearCircuit = true)
+                if (chosen.type == RowGoal.GoalType.OPEN) {
+                    if (!engine.isRacing) toggleRow()
+                    openVideoInSmartTube(JUST_ROW_SCENIC_VIDEO_ID, JUST_ROW_SCENIC_START_SEC)
+                } else {
+                    Toast.makeText(this, "Goal set: ${activeGoal.label}", Toast.LENGTH_SHORT).show()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -1150,7 +1202,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun finishRowAndShowSummary() {
-        val summary = engine.stopAndSaveWithAwards(activeGoal, peakWattsThisRow, latestMetrics)
+        val avgHr = if (hrSamplesThisRow > 0) (hrSumThisRow / hrSamplesThisRow).toInt() else 0
+        val summary = engine.stopAndSaveWithAwards(activeGoal, peakWattsThisRow, latestMetrics, avgHr, maxHrThisRow)
         circuitWallClockStartMs = 0L
         if (activeCircuit != null) {
             serial.setDrag(manualTargetDrag)
@@ -1191,11 +1244,13 @@ class MainActivity : AppCompatActivity() {
         body.addView(headline)
 
         val statsLine = TextView(this).apply {
-            text = "%.0f m  •  %s  •  Avg %s /500  •  Peak %d W".format(
+            val hrSuffix = if (summary.avgHr > 0) "  •  ♥ ${summary.avgHr} avg / ${summary.maxHr} max" else ""
+            text = "%.0f m  •  %s  •  Avg %s /500  •  Peak %d W%s".format(
                 summary.distanceMeters,
                 formatClock(summary.durationSeconds),
                 formatSplit(summary.avgSplitSeconds),
-                summary.peakWatts
+                summary.peakWatts,
+                hrSuffix
             )
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
@@ -1347,6 +1402,7 @@ class MainActivity : AppCompatActivity() {
                         formatClock(s.durationSeconds),
                         formatSplit(s.avgSplitSecondsPer500m)
                     ))
+                    if (s.avgHr > 0) append(" • ♥ ${s.avgHr}/${s.maxHr}")
                     if (badgeIcons.isNotEmpty()) append("   $badgeIcons")
                 }
                 val info = TextView(this).apply {
@@ -1378,6 +1434,132 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("Close", null)
             .show()
+    }
+
+    private fun openHeartRatePickerWithPermission() {
+        if (!hrClient.hasBlePermissions()) {
+            ActivityCompat.requestPermissions(this, hrClient.requiredPermissions(), REQ_BLE_PERMS)
+            return
+        }
+        showHeartRateDialog()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_BLE_PERMS) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                showHeartRateDialog()
+            } else {
+                Toast.makeText(this, "Bluetooth/Location permission needed to scan HR monitors", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showHeartRateDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 18, 24, 16)
+        }
+
+        val hr = LiveTelemetryBus.heartRate.value
+        val statusView = TextView(this).apply {
+            text = when {
+                hr.bpm > 0 -> "♥ Connected: ${hr.deviceName}  (${hr.bpm} bpm • ${hr.zoneLabel})"
+                hr.connected -> "♥ Connected: ${hr.deviceName} (waiting for BPM...)"
+                !hrClient.isBluetoothReady() -> "Bluetooth is OFF — turn Bluetooth on in Android Settings"
+                else -> "Status: ${hr.status}"
+            }
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(if (hr.bpm > 0) hr.zoneColorHex else "#38BDF8"))
+            setPadding(0, 0, 0, 8)
+        }
+        container.addView(statusView)
+
+        val tipView = TextView(this).apply {
+            text = "Apple Watch? Open HeartCast or Echo on your Watch & iPhone and tap Start — it will appear below. Standard BLE chest straps & Garmin Broadcast also work automatically."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, 12)
+        }
+        container.addView(tipView)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scanningText = TextView(this).apply {
+            text = if (hrClient.isBluetoothReady()) "Scanning for Bluetooth Heart Rate monitors (0x180D)..." else "Enable Bluetooth to scan."
+            textSize = 13f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(4, 10, 4, 10)
+        }
+        listContainer.addView(scanningText)
+        container.addView(listContainer)
+
+        var dialog: AlertDialog? = null
+
+        fun startHrScan() {
+            listContainer.removeAllViews()
+            scanningText.text = if (hrClient.isBluetoothReady()) "Scanning for Bluetooth Heart Rate monitors (0x180D)..." else "Enable Bluetooth to scan."
+            listContainer.addView(scanningText)
+            hrClient.startScan { devices ->
+                listContainer.removeAllViews()
+                if (devices.isEmpty()) {
+                    listContainer.addView(scanningText)
+                    return@startScan
+                }
+                for (d in devices) {
+                    val btn = TextView(this).apply {
+                        val tag = if (d.hasHrServiceUuid) "BLE HR" else "Nearby"
+                        text = "♥  ${d.name}   ($tag • ${d.rssi} dBm)"
+                        textSize = 15f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        setPadding(16, 12, 16, 12)
+                        background = GradientDrawable().apply {
+                            setColor(Color.parseColor("#162844"))
+                            cornerRadius = 12f
+                            setStroke(2, Color.parseColor("#F43F5E"))
+                        }
+                        setOnClickListener {
+                            hrClient.connect(d.address, d.name)
+                            Toast.makeText(this@MainActivity, "Connecting to ${d.name}...", Toast.LENGTH_SHORT).show()
+                            dialog?.dismiss()
+                        }
+                    }
+                    listContainer.addView(btn, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = 8 })
+                }
+            }
+        }
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("♥ Heart Rate Monitor (BLE)")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setPositiveButton("Close") { _, _ -> hrClient.stopScan() }
+            .setNeutralButton("Rescan", null)
+
+        if (hrClient.getSavedDeviceAddress() != null || hr.connected) {
+            builder.setNegativeButton("Disconnect / Forget") { _, _ ->
+                hrClient.disconnectAndForget()
+                Toast.makeText(this, "Heart rate monitor disconnected", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        dialog = builder.create()
+        dialog.setOnDismissListener { hrClient.stopScan() }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            startHrScan()
+        }
+        startHrScan()
     }
 
     private fun showDragControlDialog() {
@@ -1566,4 +1748,10 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginEnd = px }
+
+    companion object {
+        private const val REQ_BLE_PERMS = 4091
+        private const val JUST_ROW_SCENIC_VIDEO_ID = "65PgS5EWgyY"
+        private const val JUST_ROW_SCENIC_START_SEC = 10
+    }
 }

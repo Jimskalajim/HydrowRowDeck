@@ -16,8 +16,10 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
   - **🎬 RowBeats Onslaught (Video, 23 min)** — 1-tap ad-free SmartTube launch skipping to warmup (`1:52`) + 15× (40s Push / 20s Glide) + auto-drag
   - **🎬 Tech House 60/20 (Video, 20 min)** — 1-tap ad-free SmartTube launch (`0:00`) + 15× (60s Drive / 20s Float) + auto-drag
   - Automatically shifts Hydrow drag on every phase transition and restores your base drag when the workout ends.
+- **Scenic 1-Tap Just Row (`Maligne Lake`, 60 min):** Choosing **Just Row** under `GOAL` automatically starts your session and launches a 60-minute, no-talking 4K scenic row across Maligne Lake in SmartTube (skipping straight to the water at `0:10`) with your floating Ghost HUD and live heart rate overlaid.
 - **Ghost Rocket & Scenic Water Race Views:** Smooth flywheel glide physics, combo cruise + afterburner rocket exhaust, live racing against your **Yesterday** and **Rolling Average** ghosts, mid-row award banners, and post-row Mission Complete medal summaries.
-- **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Launch Netflix, Prime Video, Disney+, Paramount+, Brave, or SmartTube full-screen with a floating smoked-glass Ghost Rocket HUD, opacity cycler, live interval readout, and a one-tap **`✕ CLOSE & HOME`** button.
+- **Bluetooth LE Heart Rate Monitor (`0x180D`) & Apple Watch Support:** Tap the **`♥ HR (TAP)`** card to scan and pair any standard BLE heart rate monitor—including **Apple Watch** (via free BLE bridge apps like **HeartCast** or **Echo**), chest straps (Polar, Wahoo, Coospo), armbands, and Garmin Broadcast. Shows live BPM + color-coded HR zones (`Z1`–`Z5`) on both the main dashboard and the floating Ghost HUD, remembers your device for auto-reconnect, and logs Avg/Max HR to workout summaries and history.
+- **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Launch Netflix, Prime Video, Disney+, Paramount+, Brave, or SmartTube full-screen with a floating smoked-glass Ghost Rocket HUD, opacity cycler, live HR + interval readout, and a one-tap **`✕ CLOSE & HOME`** button.
 - **Family Profiles & Opt-In Family Board:** Instant 1-tap profile switching with per-person ghosts, streaks, PRs, Trophy Shelf, and an opt-in 7-day Family Board tucked inside `HISTORY`.
 - **Home Launcher & Smart Idle Sleep:** Registered as `CATEGORY_HOME` (`singleTask`) to boot straight into RowDeck, holding the screen awake only while actively rowing (+30s) so Android's idle sleep timeout turns the panel off cleanly.
 
@@ -39,9 +41,11 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
 ## Build & Install
 
 1. Open the project in **Android Studio** (or build with `./gradlew assembleDebug`).
-2. Install onto a rooted Hydrow Origin over ADB:
+2. Install onto a rooted Hydrow Origin over ADB (and enable Bluetooth + Android 10 BLE scan permission for Heart Rate monitors):
    ```bash
    adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb shell pm grant com.jimyvon.hydrowrowdeck android.permission.ACCESS_FINE_LOCATION
+   adb shell svc bluetooth enable
    ```
 3. *(Optional)* Set RowDeck as the default Home launcher and enable 5-minute idle screen sleep:
    ```bash

@@ -46,6 +46,7 @@ class MediaGhostOverlayService : Service() {
     private var rocketView: VerticalRocketView? = null
     private var metricsLine1: TextView? = null
     private var metricsLine2: TextView? = null
+    private var hrLine: TextView? = null
     private var intervalLine: TextView? = null
     private var syncBtn: TextView? = null
     private var opacityBtn: TextView? = null
@@ -91,6 +92,16 @@ class MediaGhostOverlayService : Service() {
 
             metricsLine1?.text = "%.0f m  •  %s".format(m.distanceMeters, formatSplit(m.splitSecondsPer500m))
             metricsLine2?.text = "${m.spm} s/m  •  ${m.watts} W"
+            val hr = LiveTelemetryBus.heartRate.value
+            hrLine?.apply {
+                if (hr.bpm > 0) {
+                    visibility = View.VISIBLE
+                    text = "♥ ${hr.bpm} bpm  ${hr.zoneLabel}"
+                    setTextColor(Color.parseColor(hr.zoneColorHex))
+                } else {
+                    visibility = View.GONE
+                }
+            }
             intervalLine?.apply {
                 if (interval != null) {
                     visibility = View.VISIBLE
@@ -204,6 +215,14 @@ class MediaGhostOverlayService : Service() {
             setTextColor(Color.parseColor("#FDE047"))
             gravity = Gravity.CENTER
         }
+        hrLine = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            fontFeatureSettings = "tnum"
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
         intervalLine = TextView(this).apply {
             text = ""
             textSize = 11f
@@ -214,6 +233,7 @@ class MediaGhostOverlayService : Service() {
         }
         headerBox.addView(metricsLine1)
         headerBox.addView(metricsLine2)
+        headerBox.addView(hrLine)
         headerBox.addView(intervalLine)
         strip.addView(headerBox, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,

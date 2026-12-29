@@ -32,7 +32,9 @@ class WorkoutDatabase(context: Context) :
                 duration_s REAL NOT NULL,
                 total_distance_m REAL NOT NULL,
                 avg_split_s REAL NOT NULL,
-                badges TEXT NOT NULL DEFAULT ''
+                badges TEXT NOT NULL DEFAULT '',
+                avg_hr INTEGER NOT NULL DEFAULT 0,
+                max_hr INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -60,13 +62,19 @@ class WorkoutDatabase(context: Context) :
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN badges TEXT NOT NULL DEFAULT ''")
         }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN avg_hr INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN max_hr INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     fun saveWorkout(
         startedAtMs: Long,
         profileName: String,
         samples: List<WorkoutSample>,
-        badges: List<AwardBadge> = emptyList()
+        badges: List<AwardBadge> = emptyList(),
+        avgHr: Int = 0,
+        maxHr: Int = 0
     ): Long {
         if (samples.isEmpty()) return -1L
         val last = samples.last()
@@ -84,6 +92,8 @@ class WorkoutDatabase(context: Context) :
                 put("total_distance_m", last.distanceMeters)
                 put("avg_split_s", avgSplit)
                 put("badges", AwardBadge.toCsv(badges))
+                put("avg_hr", avgHr)
+                put("max_hr", maxHr)
             }
             val sessionId = db.insert("sessions", null, cv)
             for (s in samples) {
@@ -109,7 +119,7 @@ class WorkoutDatabase(context: Context) :
         val startOfToday = startOfDayMs(0)
 
         val beforeToday = db.rawQuery(
-            "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions WHERE profile = ? AND started_at_ms < ? ORDER BY started_at_ms DESC LIMIT 1",
+            "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges, avg_hr, max_hr FROM sessions WHERE profile = ? AND started_at_ms < ? ORDER BY started_at_ms DESC LIMIT 1",
             arrayOf(cleanProfile, startOfToday.toString())
         ).use { c ->
             if (c.moveToFirst()) readSession(c) else null
@@ -117,7 +127,7 @@ class WorkoutDatabase(context: Context) :
         if (beforeToday != null) return beforeToday
 
         return db.rawQuery(
-            "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT 1",
+            "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges, avg_hr, max_hr FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT 1",
             arrayOf(cleanProfile)
         ).use { c ->
             if (c.moveToFirst()) readSession(c) else null
@@ -241,10 +251,10 @@ class WorkoutDatabase(context: Context) :
         val sql: String
         val args: Array<String>
         if (!profileFilter.isNullOrBlank()) {
-            sql = "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT ?"
+            sql = "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges, avg_hr, max_hr FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT ?"
             args = arrayOf(profileFilter.trim(), limit.toString())
         } else {
-            sql = "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions ORDER BY started_at_ms DESC LIMIT ?"
+            sql = "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges, avg_hr, max_hr FROM sessions ORDER BY started_at_ms DESC LIMIT ?"
             args = arrayOf(limit.toString())
         }
         readableDatabase.rawQuery(sql, args).use { c ->
@@ -305,7 +315,9 @@ class WorkoutDatabase(context: Context) :
             durationSeconds = c.getDouble(3),
             totalDistanceMeters = c.getDouble(4),
             avgSplitSecondsPer500m = c.getDouble(5),
-            badgesCsv = c.getString(6) ?: ""
+            badgesCsv = c.getString(6) ?: "",
+            avgHr = if (c.columnCount > 7) c.getInt(7) else 0,
+            maxHr = if (c.columnCount > 8) c.getInt(8) else 0
         )
 
     private fun startOfDayMs(dayOffset: Int): Long =
@@ -337,6 +349,6 @@ class WorkoutDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "ghost_pacer.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

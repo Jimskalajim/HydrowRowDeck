@@ -72,7 +72,9 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
     fun stopAndSaveWithAwards(
         goal: RowGoal,
         peakWatts: Int,
-        finalMetrics: RowingMetrics
+        finalMetrics: RowingMetrics,
+        avgHr: Int = 0,
+        maxHr: Int = 0
     ): WorkoutSummary? {
         if (!isRacing) return null
         isRacing = false
@@ -148,7 +150,7 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             if (previewStreak >= 1 && !badges.contains(AwardBadge.STREAK_KEPT)) {
                 badges.add(AwardBadge.STREAK_KEPT)
             }
-            db.saveWorkout(sessionStartMs, activeProfile, currentSamples, badges)
+            db.saveWorkout(sessionStartMs, activeProfile, currentSamples, badges, avgHr, maxHr)
         } else {
             -1L
         }
@@ -165,7 +167,9 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             goalLabel = goal.label,
             badges = badges,
             streakDays = stats.streakDays,
-            weeklyMeters = stats.weeklyMeters
+            weeklyMeters = stats.weeklyMeters,
+            avgHr = avgHr,
+            maxHr = maxHr
         )
     }
 
