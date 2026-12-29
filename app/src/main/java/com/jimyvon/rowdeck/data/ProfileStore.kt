@@ -79,6 +79,40 @@ class ProfileStore(context: Context) {
         saveProfiles(updated)
     }
 
+    fun renameProfile(oldName: String, newName: String): FamilyProfile? {
+        val cleanNew = newName.trim().replace("|", "").replace("\n", "")
+        if (cleanNew.isEmpty()) return null
+        val current = getProfiles()
+        val targetIdx = current.indexOfFirst { it.name.equals(oldName, ignoreCase = true) }
+        if (targetIdx < 0) return null
+        val duplicate = current.withIndex().any { (idx, p) ->
+            idx != targetIdx && p.name.equals(cleanNew, ignoreCase = true)
+        }
+        if (duplicate) return null
+
+        val renamed = current[targetIdx].copy(name = cleanNew)
+        val updated = current.toMutableList().apply { set(targetIdx, renamed) }
+        saveProfiles(updated)
+        val activeName = prefs.getString(KEY_ACTIVE, "") ?: ""
+        if (activeName.equals(oldName, ignoreCase = true)) {
+            prefs.edit().putString(KEY_ACTIVE, cleanNew).apply()
+        }
+        return renamed
+    }
+
+    fun deleteProfile(name: String): Boolean {
+        val current = getProfiles()
+        if (current.size <= 1) return false
+        val remaining = current.filterNot { it.name.equals(name, ignoreCase = true) }
+        if (remaining.size == current.size) return false
+        saveProfiles(remaining)
+        val activeName = prefs.getString(KEY_ACTIVE, "") ?: ""
+        if (activeName.equals(name, ignoreCase = true)) {
+            prefs.edit().putString(KEY_ACTIVE, remaining.first().name).apply()
+        }
+        return true
+    }
+
     private fun saveProfiles(list: List<FamilyProfile>) {
         val encoded = list.joinToString("\n") { p ->
             "${p.name}|${p.accentHex}|${if (p.showOnLeaderboard) "1" else "0"}"

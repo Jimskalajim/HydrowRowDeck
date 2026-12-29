@@ -285,7 +285,9 @@ class MainActivity : AppCompatActivity() {
         currentProfile = profileStore.getActiveProfile()
 
         engine = GhostPacerEngine(db)
-        db.seedDemoHistoryIfEmpty("Rower 1")
+        if (db.getRecentSessions(null, 1).isEmpty()) {
+            db.seedDemoHistoryIfEmpty(currentProfile.name)
+        }
         engine.reloadGhosts(currentProfile.name)
 
         serial = RowerSerialClient(
@@ -622,7 +624,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Tap a name to load their ghosts, PRs & medals. Toggle Board ON/OFF per person."
+            text = "Tap a name to switch. Use ✎ to rename (keeps history) or ✕ to delete."
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, 0, 0, 12)
@@ -653,10 +655,10 @@ class MainActivity : AppCompatActivity() {
                     dialog?.dismiss()
                 }
             }
-            row.addView(selectBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 10 })
+            row.addView(selectBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
 
             val boardToggle = pill(
-                if (p.showOnLeaderboard) "🏆 Board: ON" else "Board: OFF",
+                if (p.showOnLeaderboard) "🏆 ON" else "Board OFF",
                 Color.parseColor(if (p.showOnLeaderboard) "#0F766E" else "#1E293B"),
                 Color.WHITE
             ) {
@@ -667,7 +669,21 @@ class MainActivity : AppCompatActivity() {
                 dialog?.dismiss()
                 showProfileSwitcherDialog()
             }
-            row.addView(boardToggle)
+            row.addView(boardToggle, wrapEnd(6))
+
+            val renameBtn = pill("✎", Color.parseColor("#1E293B"), Color.parseColor("#38BDF8")) {
+                dialog?.dismiss()
+                showRenameProfileDialog(p)
+            }
+            row.addView(renameBtn, wrapEnd(6))
+
+            if (profiles.size > 1) {
+                val delBtn = pill("✕", Color.parseColor("#7F1D1D"), Color.WHITE) {
+                    dialog?.dismiss()
+                    confirmDeleteProfile(p)
+                }
+                row.addView(delBtn)
+            }
             container.addView(row)
         }
 
@@ -676,6 +692,59 @@ class MainActivity : AppCompatActivity() {
             .setView(ScrollView(this).apply { addView(container) })
             .setNeutralButton("+ Add Profile") { _, _ -> showAddProfileDialog() }
             .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showRenameProfileDialog(profile: FamilyProfile) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 16, 28, 8)
+        }
+        val input = EditText(this).apply {
+            setText(profile.name)
+            setSelection(profile.name.length)
+            hint = "New profile name"
+            setSingleLine(true)
+        }
+        box.addView(input)
+
+        AlertDialog.Builder(this)
+            .setTitle("Rename ${profile.name}")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val newName = input.text.toString().trim()
+                val renamed = profileStore.renameProfile(profile.name, newName)
+                if (renamed != null) {
+                    db.renameProfileSessions(profile.name, renamed.name)
+                    if (profile.name.equals(currentProfile.name, ignoreCase = true)) {
+                        applyProfile(renamed, showToast = false)
+                    }
+                    Toast.makeText(this, "Renamed to ${renamed.name}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Name is empty or already exists", Toast.LENGTH_SHORT).show()
+                }
+                showProfileSwitcherDialog()
+            }
+            .setNegativeButton("Cancel") { _, _ -> showProfileSwitcherDialog() }
+            .show()
+    }
+
+    private fun confirmDeleteProfile(profile: FamilyProfile) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete ${profile.name}?")
+            .setMessage("This removes ${profile.name} and their saved workout history from RowDeck.")
+            .setPositiveButton("Delete") { _, _ ->
+                val wasCurrent = profile.name.equals(currentProfile.name, ignoreCase = true)
+                if (profileStore.deleteProfile(profile.name)) {
+                    db.clearAllSessions(profile.name)
+                    if (wasCurrent) {
+                        applyProfile(profileStore.getActiveProfile(), showToast = false)
+                    }
+                    Toast.makeText(this, "Deleted ${profile.name}", Toast.LENGTH_SHORT).show()
+                }
+                showProfileSwitcherDialog()
+            }
+            .setNegativeButton("Cancel") { _, _ -> showProfileSwitcherDialog() }
             .show()
     }
 

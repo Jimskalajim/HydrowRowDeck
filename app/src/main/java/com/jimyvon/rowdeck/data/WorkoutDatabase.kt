@@ -272,6 +272,19 @@ class WorkoutDatabase(context: Context) :
         return rows > 0
     }
 
+    fun renameProfileSessions(oldName: String, newName: String): Int {
+        val cleanOld = oldName.trim()
+        val cleanNew = newName.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty()) return 0
+        val cv = ContentValues().apply { put("profile", cleanNew) }
+        return writableDatabase.update(
+            "sessions",
+            cv,
+            "LOWER(profile) = LOWER(?)",
+            arrayOf(cleanOld)
+        )
+    }
+
     fun clearAllSessions(profileFilter: String? = null): Int {
         val db = writableDatabase
         return if (!profileFilter.isNullOrBlank()) {
