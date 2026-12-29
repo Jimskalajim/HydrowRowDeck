@@ -561,6 +561,7 @@ class MainActivity : AppCompatActivity() {
             "SmartTube" to "com.liskovsoft.smarttubetv.beta",
             "NewPipe" to "org.schabi.newpipe",
             "Plex" to "com.plexapp.android",
+            "Drift X" to "dev.driftx.live",
             "Catch" to "app.catchrower.catch"
         )
         val addedLabels = mutableSetOf<String>()
