@@ -1,0 +1,342 @@
+package com.jimyvon.hydrowrowdeck.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.jimyvon.hydrowrowdeck.model.AwardBadge
+import com.jimyvon.hydrowrowdeck.model.ProfileStats
+import com.jimyvon.hydrowrowdeck.model.WorkoutSample
+import com.jimyvon.hydrowrowdeck.model.WorkoutSession
+import java.util.Calendar
+
+/**
+ * Local SQLite store for completed rowing workouts, sampled pace curves,
+ * earned award badges, streaks, and lifetime profile stats.
+ */
+class WorkoutDatabase(context: Context) :
+    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at_ms INTEGER NOT NULL,
+                profile TEXT NOT NULL DEFAULT 'Default',
+                duration_s REAL NOT NULL,
+                total_distance_m REAL NOT NULL,
+                avg_split_s REAL NOT NULL,
+                badges TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                elapsed_s REAL NOT NULL,
+                distance_m REAL NOT NULL,
+                split_s REAL NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_samples_session ON samples(session_id, elapsed_s)")
+        db.execSQL("CREATE INDEX idx_sessions_profile ON sessions(profile, started_at_ms)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN profile TEXT NOT NULL DEFAULT 'Default'")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_profile ON sessions(profile, started_at_ms)")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN badges TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
+    fun saveWorkout(
+        startedAtMs: Long,
+        profileName: String,
+        samples: List<WorkoutSample>,
+        badges: List<AwardBadge> = emptyList()
+    ): Long {
+        if (samples.isEmpty()) return -1L
+        val last = samples.last()
+        val avgSplit = samples.map { it.splitSecondsPer500m }.filter { it > 0.0 }.average()
+            .takeIf { !it.isNaN() } ?: 135.0
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("started_at_ms", startedAtMs)
+                put("profile", cleanProfile)
+                put("duration_s", last.elapsedSeconds)
+                put("total_distance_m", last.distanceMeters)
+                put("avg_split_s", avgSplit)
+                put("badges", AwardBadge.toCsv(badges))
+            }
+            val sessionId = db.insert("sessions", null, cv)
+            for (s in samples) {
+                val scv = ContentValues().apply {
+                    put("session_id", sessionId)
+                    put("elapsed_s", s.elapsedSeconds)
+                    put("distance_m", s.distanceMeters)
+                    put("split_s", s.splitSecondsPer500m)
+                }
+                db.insert("samples", null, scv)
+            }
+            db.setTransactionSuccessful()
+            return sessionId
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Returns the most recent session metadata from before today (or latest saved). */
+    fun getYesterdaySession(profileName: String): WorkoutSession? {
+        val db = readableDatabase
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        val startOfToday = startOfDayMs(0)
+
+        val beforeToday = db.rawQuery(
+            "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions WHERE profile = ? AND started_at_ms < ? ORDER BY started_at_ms DESC LIMIT 1",
+            arrayOf(cleanProfile, startOfToday.toString())
+        ).use { c ->
+            if (c.moveToFirst()) readSession(c) else null
+        }
+        if (beforeToday != null) return beforeToday
+
+        return db.rawQuery(
+            "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT 1",
+            arrayOf(cleanProfile)
+        ).use { c ->
+            if (c.moveToFirst()) readSession(c) else null
+        }
+    }
+
+    /** Returns the most recent session curve for this profile from before today (or latest saved). */
+    fun getYesterdayCurve(profileName: String): List<WorkoutSample> {
+        val session = getYesterdaySession(profileName) ?: return emptyList()
+        return getSamplesForSession(session.id)
+    }
+
+    /** Returns the rolling average split across recent saved workouts for this profile. */
+    fun getHistoricalAverageSplit(profileName: String, limitSessions: Int = 14): Double {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        return readableDatabase.rawQuery(
+            "SELECT AVG(avg_split_s) FROM (SELECT avg_split_s FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT ?)",
+            arrayOf(cleanProfile, limitSessions.toString())
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else 135.0
+        }
+    }
+
+    /** Returns the rolling average distance across recent saved workouts. */
+    fun getHistoricalAverageDistance(profileName: String, limitSessions: Int = 14): Double {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        return readableDatabase.rawQuery(
+            "SELECT AVG(total_distance_m) FROM (SELECT total_distance_m FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT ?)",
+            arrayOf(cleanProfile, limitSessions.toString())
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else 0.0
+        }
+    }
+
+    fun getPersonalBestSplit(profileName: String): Double? {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        return readableDatabase.rawQuery(
+            "SELECT MIN(avg_split_s) FROM sessions WHERE profile = ? AND avg_split_s > 60.0 AND total_distance_m >= 100.0",
+            arrayOf(cleanProfile)
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else null
+        }
+    }
+
+    fun getPersonalBestDistance(profileName: String): Double {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        return readableDatabase.rawQuery(
+            "SELECT MAX(total_distance_m) FROM sessions WHERE profile = ?",
+            arrayOf(cleanProfile)
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else 0.0
+        }
+    }
+
+    fun getWeeklyMeters(profileName: String): Double {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        val weekAgo = startOfDayMs(-6)
+        return readableDatabase.rawQuery(
+            "SELECT SUM(total_distance_m) FROM sessions WHERE profile = ? AND started_at_ms >= ?",
+            arrayOf(cleanProfile, weekAgo.toString())
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else 0.0
+        }
+    }
+
+    fun getStreakDays(profileName: String): Int {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        val dayKeys = LinkedHashSet<Long>()
+        readableDatabase.rawQuery(
+            "SELECT started_at_ms FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT 90",
+            arrayOf(cleanProfile)
+        ).use { c ->
+            while (c.moveToNext()) {
+                dayKeys.add(dayNumber(c.getLong(0)))
+            }
+        }
+        if (dayKeys.isEmpty()) return 0
+        val today = dayNumber(System.currentTimeMillis())
+        var cursor = when {
+            dayKeys.contains(today) -> today
+            dayKeys.contains(today - 1) -> today - 1
+            else -> return 0
+        }
+        var streak = 0
+        while (dayKeys.contains(cursor)) {
+            streak++
+            cursor--
+        }
+        return streak
+    }
+
+    fun getProfileStats(profileName: String): ProfileStats {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        var totalRows = 0
+        var lifetimeMeters = 0.0
+        var bestSplit = 0.0
+        var longestMeters = 0.0
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*), COALESCE(SUM(total_distance_m), 0), COALESCE(MIN(CASE WHEN avg_split_s > 60 THEN avg_split_s END), 0), COALESCE(MAX(total_distance_m), 0) FROM sessions WHERE profile = ?",
+            arrayOf(cleanProfile)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                totalRows = c.getInt(0)
+                lifetimeMeters = c.getDouble(1)
+                bestSplit = c.getDouble(2)
+                longestMeters = c.getDouble(3)
+            }
+        }
+        return ProfileStats(
+            totalRows = totalRows,
+            lifetimeMeters = lifetimeMeters,
+            bestSplitSeconds = bestSplit,
+            longestDistanceMeters = longestMeters,
+            streakDays = getStreakDays(cleanProfile),
+            weeklyMeters = getWeeklyMeters(cleanProfile)
+        )
+    }
+
+    fun getRecentSessions(profileFilter: String? = null, limit: Int = 50): List<WorkoutSession> {
+        val list = mutableListOf<WorkoutSession>()
+        val sql: String
+        val args: Array<String>
+        if (!profileFilter.isNullOrBlank()) {
+            sql = "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions WHERE profile = ? ORDER BY started_at_ms DESC LIMIT ?"
+            args = arrayOf(profileFilter.trim(), limit.toString())
+        } else {
+            sql = "SELECT id, started_at_ms, profile, duration_s, total_distance_m, avg_split_s, badges FROM sessions ORDER BY started_at_ms DESC LIMIT ?"
+            args = arrayOf(limit.toString())
+        }
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                list.add(readSession(c))
+            }
+        }
+        return list
+    }
+
+    fun deleteSession(sessionId: Long): Boolean {
+        val db = writableDatabase
+        db.delete("samples", "session_id = ?", arrayOf(sessionId.toString()))
+        val rows = db.delete("sessions", "id = ?", arrayOf(sessionId.toString()))
+        return rows > 0
+    }
+
+    fun clearAllSessions(profileFilter: String? = null): Int {
+        val db = writableDatabase
+        return if (!profileFilter.isNullOrBlank()) {
+            val clean = profileFilter.trim()
+            db.execSQL(
+                "DELETE FROM samples WHERE session_id IN (SELECT id FROM sessions WHERE profile = ?)",
+                arrayOf(clean)
+            )
+            db.delete("sessions", "profile = ?", arrayOf(clean))
+        } else {
+            db.delete("samples", null, null)
+            db.delete("sessions", null, null)
+        }
+    }
+
+    /** Seeds 3 realistic Zone 2 demo workouts for a profile if it has no history yet. */
+    fun seedDemoHistoryIfEmpty(profileName: String = "Rower 1"): Int {
+        val clean = profileName.trim().ifEmpty { "Rower 1" }
+        if (getRecentSessions(clean, 1).isNotEmpty()) return 0
+        val dayMs = 24L * 60L * 60L * 1000L
+        val now = System.currentTimeMillis()
+        val splits = listOf(140.0, 136.0, 133.0) // Yesterday = 2:13 / 500m, avg = ~2:16.3
+        splits.forEachIndexed { idx, baseSplit ->
+            val start = now - (3 - idx) * dayMs
+            val samples = (0..600 step 5).map { sec ->
+                val drift = if (sec > 300) -1.5 else 0.5
+                val split = baseSplit + drift
+                val dist = (500.0 / split) * sec
+                WorkoutSample(sec.toDouble(), dist, split)
+            }
+            saveWorkout(start, clean, samples)
+        }
+        return splits.size
+    }
+
+    private fun readSession(c: android.database.Cursor): WorkoutSession =
+        WorkoutSession(
+            id = c.getLong(0),
+            startedAtMs = c.getLong(1),
+            profileName = c.getString(2) ?: "Default",
+            durationSeconds = c.getDouble(3),
+            totalDistanceMeters = c.getDouble(4),
+            avgSplitSecondsPer500m = c.getDouble(5),
+            badgesCsv = c.getString(6) ?: ""
+        )
+
+    private fun startOfDayMs(dayOffset: Int): Long =
+        Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, dayOffset)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+    private fun dayNumber(timeMs: Long): Long {
+        val cal = Calendar.getInstance().apply { timeInMillis = timeMs }
+        return cal.get(Calendar.YEAR) * 1000L + cal.get(Calendar.DAY_OF_YEAR)
+    }
+
+    private fun getSamplesForSession(sessionId: Long): List<WorkoutSample> {
+        val list = mutableListOf<WorkoutSample>()
+        readableDatabase.rawQuery(
+            "SELECT elapsed_s, distance_m, split_s FROM samples WHERE session_id = ? ORDER BY elapsed_s ASC",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(WorkoutSample(c.getDouble(0), c.getDouble(1), c.getDouble(2)))
+            }
+        }
+        return list
+    }
+
+    companion object {
+        private const val DB_NAME = "ghost_pacer.db"
+        private const val DB_VERSION = 3
+    }
+}

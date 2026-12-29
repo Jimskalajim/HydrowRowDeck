@@ -1,0 +1,59 @@
+# RowDeck — Native Hydrow Origin Performance Console
+
+An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built for the rooted **Hydrow Origin** (`foenix_h`, Android 10 / 1.9 GB RAM). RowDeck talks directly to the Hydrow's electromagnetic brake controller over `/dev/ttyS1`—no Jetpack Compose overhead, no AccessibilityService scraping, and no virtual display lag.
+
+## Features
+
+- **Direct `/dev/ttyS1` Telemetry & Live Drag Control (`50–300`):** Reads real-time flywheel glide, handle force, drive watts, stroke cadence (`s/m`), and drag factor at ~120 Hz, and writes live electromagnetic drag changes (`Cl <drag>`) directly to the rower.
+- **Interactive Drag Controller:** Tap the **`DRAG (TAP)`** card for a `50–300` resistance slider, `-10 / -5 / +5 / +10` fine-tune buttons, and one-tap presets (`70 Light`, `104 Water`, `150 Firm`, `220 Heavy`, `300 Max`).
+- **Circuit & Interval Trainer with Auto-Drag + Light / Med / Heavy Scaling:**
+  - **HIIT Sprints (12 min)** — 6× (45s Sprint / 60s Recover)
+  - **Pyramid Power (14 min)** — 1-2-3-2-1 min ladder
+  - **Tabata Blast (8 min)** — 8× (20s All-Out / 10s Float)
+  - **Steady Build (15 min)** — Base → Tempo → Final Push
+  - **Techno HIIT 45/15 (20 min)** — 20× (45s Drop / 15s Breathe), synced 1:1 with 20-minute 45/15 EDM/Techno timer mixes
+  - **RowBeats 20/40 (20 min)** — 15× (20s Blast / 40s Cruise), beat-synced for 128 BPM mixes
+  - Automatically shifts Hydrow drag on every phase transition and restores your base drag when the workout ends.
+- **Ghost Rocket & Scenic Water Race Views:** Smooth flywheel glide physics, combo cruise + afterburner rocket exhaust, live racing against your **Yesterday** and **Rolling Average** ghosts, mid-row award banners, and post-row Mission Complete medal summaries.
+- **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Launch Netflix, Prime Video, Disney+, Paramount+, Brave, or SmartTube full-screen with a floating smoked-glass Ghost Rocket HUD, opacity cycler, live interval readout, and a one-tap **`✕ CLOSE & HOME`** button.
+- **Family Profiles & Opt-In Family Board:** Instant 1-tap profile switching with per-person ghosts, streaks, PRs, Trophy Shelf, and an opt-in 7-day Family Board tucked inside `HISTORY`.
+- **Home Launcher & Smart Idle Sleep:** Registered as `CATEGORY_HOME` (`singleTask`) to boot straight into RowDeck, holding the screen awake only while actively rowing (+30s) so Android's idle sleep timeout turns the panel off cleanly.
+
+## Verified Hydrow Origin Serial Protocol (`/dev/ttyS1`)
+
+- **Port:** `/dev/ttyS1` (symlinked at `/dev/ttyMT1`)
+- **Settings:** `921600` baud, `8N1`, raw mode, `<LF><CR>` (`\n\r`) terminated ASCII
+- **Rower → Tablet (RX):**
+  - `di2 <deltaMeters> <handleForce> <driveWatts> <handlePosM> <sampleIdx>` (~120 Hz live telemetry)
+  - `ds2 <catchPosM> <finishPosM> <strokeDistM> <strokeAvgWatts> <startIdx> <endIdx> <strokeCount>` (per-stroke summary)
+  - `dd <dragFactor> <val2> <val3>` (measured flywheel deceleration drag on coast-down)
+  - `rl <drag>` (confirmation echo after `Cl <drag>`)
+- **Tablet → Rower (TX, credit `RubikCubbed` on `r/Hackrow`):**
+  - `Cl <drag>\n\r` → `rl <drag>` (set electromagnetic drag, e.g. `Cl 104` for standard water feel)
+  - `Cv\n\r` → firmware/hardware version
+  - `Ch\n\r` → board health / temperatures / bus voltage
+  - `Cs\n\r` / `Cm 0\n\r` → start / stop continuous telemetry
+
+## Build & Install
+
+1. Open the project in **Android Studio** (or build with `./gradlew assembleDebug`).
+2. Install onto a rooted Hydrow Origin over ADB:
+   ```bash
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+3. *(Optional)* Set RowDeck as the default Home launcher and enable 5-minute idle screen sleep:
+   ```bash
+   adb shell cmd package set-home-activity com.jimyvon.hydrowrowdeck/.MainActivity
+   adb shell settings put global stay_on_while_plugged_in 0
+   adb shell settings put system screen_off_timeout 300000
+   ```
+4. *(Optional)* Generate the custom 1920×1080 **RowDeck** Android boot animation on macOS using `extras/bootanimation/build_rowdeck_bootanim.swift` and install it systemlessly via a Magisk module at `/data/adb/modules/rowdeck-bootanim/system/media/bootanimation.zip`.
+
+## Notes
+
+- Requires a rooted Hydrow Origin with Magisk (`su`) for serial writes (if SELinux blocks direct app writes to `/dev/ttyS1`) and force-stopping streaming apps on return.
+- Hardware warranty and safety disclaimer: modifying a rooted rowing machine and sending raw serial commands is at your own risk. RowDeck clamps all drag writes to Hydrow's safe `50–300` range.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

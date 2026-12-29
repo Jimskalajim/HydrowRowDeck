@@ -1,0 +1,1439 @@
+package com.jimyvon.hydrowrowdeck
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import com.jimyvon.hydrowrowdeck.data.FamilyProfile
+import com.jimyvon.hydrowrowdeck.data.ProfileStore
+import com.jimyvon.hydrowrowdeck.data.WorkoutDatabase
+import com.jimyvon.hydrowrowdeck.engine.GhostPacerEngine
+import com.jimyvon.hydrowrowdeck.model.CircuitIntensity
+import com.jimyvon.hydrowrowdeck.model.GhostState
+import com.jimyvon.hydrowrowdeck.model.IntervalLiveState
+import com.jimyvon.hydrowrowdeck.model.IntervalWorkout
+import com.jimyvon.hydrowrowdeck.model.LiveAwardBanner
+import com.jimyvon.hydrowrowdeck.model.RowGoal
+import com.jimyvon.hydrowrowdeck.model.RowingMetrics
+import com.jimyvon.hydrowrowdeck.model.WorkoutSummary
+import com.jimyvon.hydrowrowdeck.model.formatClock
+import com.jimyvon.hydrowrowdeck.model.formatSplit
+import com.jimyvon.hydrowrowdeck.overlay.MediaGhostOverlayService
+import com.jimyvon.hydrowrowdeck.serial.HydrowSerialClient
+import com.jimyvon.hydrowrowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.hydrowrowdeck.ui.ScenicWaterView
+import com.jimyvon.hydrowrowdeck.ui.VerticalRocketView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * RowDeck: ultra-lean native Kotlin Views dashboard reading /dev/ttyS1 directly.
+ * Zero Jetpack Compose, zero AccessibilityService, full-screen streaming app launcher
+ * with translucent touch-through Ghost Rocket HUD overlay, flexible goal modes,
+ * live mid-row award banners, post-row medal summaries, family profiles, and
+ * opt-in Family Leaderboard.
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var db: WorkoutDatabase
+    private lateinit var profileStore: ProfileStore
+    private lateinit var engine: GhostPacerEngine
+    private lateinit var serial: HydrowSerialClient
+
+    private lateinit var rocketView: VerticalRocketView
+    private lateinit var waterView: ScenicWaterView
+    private lateinit var profileBtn: TextView
+    private lateinit var statusChip: TextView
+    private lateinit var streakChip: TextView
+    private lateinit var goalBtn: TextView
+    private lateinit var circuitBtn: TextView
+    private lateinit var intervalStrip: LinearLayout
+    private lateinit var intervalPhaseText: TextView
+    private lateinit var intervalCountdownText: TextView
+    private lateinit var intervalTargetText: TextView
+    private lateinit var intervalFeedbackText: TextView
+    private lateinit var intervalNextText: TextView
+    private lateinit var rawSerialBox: TextView
+    private lateinit var metricWatts: TextView
+    private lateinit var metricSplit: TextView
+    private lateinit var metricDist: TextView
+    private lateinit var metricSpm: TextView
+    private lateinit var metricDrag: TextView
+    private lateinit var metricClock: TextView
+    private lateinit var metricClockLabel: TextView
+    private lateinit var startStopBtn: TextView
+    private lateinit var modeBtn: TextView
+    private lateinit var simBtn: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var currentProfile: FamilyProfile = FamilyProfile("Rower 1", "#38BDF8", true)
+    private var activeGoal: RowGoal = RowGoal.DEFAULT
+    private var activeCircuit: IntervalWorkout? = null
+    private var circuitIntensity: CircuitIntensity = CircuitIntensity.MEDIUM
+    private var lastIntervalPhaseIdx: Int = -1
+    private var verticalMode = true // Default straight into Vertical Rockets
+    private var isInForeground = false
+    private var ghostOverlayActive = false
+    private var pendingSummary: WorkoutSummary? = null
+    private var showRaw = false
+    private var simEnabled = false
+    private var simElapsedSec = 0.0
+    private var simDistM = 0.0
+    private var lastDrag = 0.0
+    private var manualTargetDrag = 104
+    private var lastStrokeCount = 0
+    private var lastRowActivityMs = 0L
+    private var screenHeldAwake = false
+
+    // Per-row award tracking state
+    private var latestMetrics: RowingMetrics = RowingMetrics()
+    private var peakWattsThisRow = 0
+    private var wasAheadOfAvg = false
+    private var wasAheadOfYest = false
+    private var lastAvgBannerMs = 0L
+    private var lastYestBannerMs = 0L
+    private var surpassedYestDist = false
+    private var surpassedAvgDist = false
+    private var lastMilestone500 = 0
+    private var goalCompletedThisRow = false
+
+    private val uiTick = object : Runnable {
+        override fun run() {
+            val tickMs = if (isInForeground) 100L else 160L
+            val dtSec = tickMs / 1000.0
+            val base = if (simEnabled) {
+                simElapsedSec += dtSec
+                val sim = engine.stepSimulator(simElapsedSec, simDistM, dtSec)
+                simDistM = sim.distanceMeters
+                sim
+            } else {
+                LiveTelemetryBus.liveMetrics.value
+            }
+
+            val live = base.copy(
+                profileName = currentProfile.name,
+                goalDistanceMeters = if (activeGoal.type == RowGoal.GoalType.DISTANCE) {
+                    activeGoal.targetMeters
+                } else {
+                    0.0
+                }
+            )
+            latestMetrics = live
+            if (live.watts > peakWattsThisRow) peakWattsThisRow = live.watts
+
+            val state = engine.computeState(live, LiveTelemetryBus.serviceConnected.value)
+            LiveTelemetryBus.publishGhostState(state)
+
+            val circuit = activeCircuit
+            val intervalState: IntervalLiveState? = if (circuit != null) {
+                val elapsed = if (engine.isRacing) live.elapsedSeconds else 0.0
+                circuit.evaluate(elapsed, circuitIntensity)
+            } else {
+                null
+            }
+            LiveTelemetryBus.publishIntervalState(intervalState)
+
+            if (engine.isRacing && intervalState != null) {
+                if (intervalState.phaseIndex != lastIntervalPhaseIdx) {
+                    lastIntervalPhaseIdx = intervalState.phaseIndex
+                    serial.setDrag(intervalState.targetDrag)
+                    fireBanner(
+                        "⏱ ${intervalState.phaseLabel}",
+                        "${intervalState.targetSpmText} • Drag ${intervalState.targetDrag} — ${intervalState.cue}",
+                        intervalState.zoneColorHex
+                    )
+                }
+            }
+
+            if (engine.isRacing) {
+                evaluateLiveAwards(state)
+            }
+
+            if (isInForeground) {
+                if (verticalMode) {
+                    rocketView.updateState(state)
+                } else {
+                    waterView.updateState(state)
+                }
+
+                val m = state.metrics
+                metricWatts.text = "${m.watts} W"
+                metricSplit.text = formatSplit(m.splitSecondsPer500m)
+                metricDist.text = "%.0f m".format(m.distanceMeters)
+                metricSpm.text = "${m.spm} s/m"
+                metricDrag.text = if (lastDrag > 0.0) "%.0f ▾".format(lastDrag) else "$manualTargetDrag ▾"
+
+                if (activeGoal.type == RowGoal.GoalType.TIME) {
+                    val rem = (activeGoal.targetSeconds - m.elapsedSeconds).coerceAtLeast(0.0)
+                    metricClockLabel.text = "TIME LEFT"
+                    metricClock.text = formatClock(rem)
+                } else {
+                    metricClockLabel.text = "TIME"
+                    metricClock.text = formatClock(m.elapsedSeconds)
+                }
+
+                renderIntervalStrip(intervalState, m.spm)
+
+                // Hold screen awake only while actively rowing (or within 30s of last stroke)
+                // so Android's 5-minute screen timeout turns the display off cleanly when idle.
+                val nowMs = System.currentTimeMillis()
+                if (engine.isRacing || m.watts > 5 || m.spm > 0) {
+                    lastRowActivityMs = nowMs
+                }
+                val wantAwake = engine.isRacing || (lastRowActivityMs > 0L && nowMs - lastRowActivityMs < 30_000L)
+                if (wantAwake != screenHeldAwake) {
+                    screenHeldAwake = wantAwake
+                    if (wantAwake) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+            }
+
+            if (isInForeground || ghostOverlayActive || engine.isRacing) {
+                handler.postDelayed(this, tickMs)
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        db = WorkoutDatabase(this)
+        profileStore = ProfileStore(this)
+        currentProfile = profileStore.getActiveProfile()
+
+        engine = GhostPacerEngine(db)
+        db.seedDemoHistoryIfEmpty("Rower 1")
+        engine.reloadGhosts(currentProfile.name)
+
+        serial = HydrowSerialClient(
+            onStatus = { msg -> runOnUiThread { statusChip.text = msg } },
+            onRawLine = { line ->
+                if (showRaw) {
+                    runOnUiThread { rawSerialBox.text = line }
+                }
+            },
+            onDragFactor = { drag -> lastDrag = drag },
+            onStrokeCount = { cnt -> lastStrokeCount = cnt }
+        )
+
+        setContentView(buildRoot())
+        applyProfile(currentProfile, showToast = false)
+        applyGoal(activeGoal)
+        serial.start(currentProfile.name)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isInForeground = true
+        if (ghostOverlayActive) {
+            ghostOverlayActive = false
+            MediaGhostOverlayService.hide(this)
+        }
+        handler.removeCallbacks(uiTick)
+        handler.post(uiTick)
+
+        pendingSummary?.let { summary ->
+            pendingSummary = null
+            showMissionSummaryDialog(summary)
+        }
+    }
+
+    override fun onPause() {
+        isInForeground = false
+        if (!ghostOverlayActive && !engine.isRacing) {
+            handler.removeCallbacks(uiTick)
+        }
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        isInForeground = false
+        ghostOverlayActive = false
+        MediaGhostOverlayService.hide(this)
+        handler.removeCallbacks(uiTick)
+        serial.stop()
+        super.onDestroy()
+    }
+
+    private fun buildRoot(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#060E1A"))
+            setPadding(16, 12, 16, 12)
+        }
+
+        // Top action bar
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 10)
+        }
+        val title = TextView(this).apply {
+            text = "ROWDECK"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+        }
+        topBar.addView(title, wrapEnd(8))
+
+        profileBtn = pill("👤 ${currentProfile.name} ▾", Color.parseColor("#1E293B"), Color.parseColor(currentProfile.accentHex)) {
+            showProfileSwitcherDialog()
+        }
+        topBar.addView(profileBtn, wrapEnd(8))
+
+        statusChip = pill("Connecting /dev/ttyS1...", Color.parseColor("#1E293B"), Color.parseColor("#E2E8F0")) {}
+        topBar.addView(statusChip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+
+        streakChip = pill("🔥 0d • 0m/wk", Color.parseColor("#172554"), Color.parseColor("#FDE047")) {
+            showHistoryDialog()
+        }
+        topBar.addView(streakChip, wrapEnd(8))
+
+        goalBtn = pill("GOAL: 2,000 m ▾", Color.parseColor("#0F766E"), Color.WHITE) { showGoalPicker() }
+        topBar.addView(goalBtn, wrapEnd(8))
+
+        circuitBtn = pill("CIRCUIT ▾", Color.parseColor("#4C1D95"), Color.WHITE) { showCircuitPicker() }
+        topBar.addView(circuitBtn, wrapEnd(8))
+
+        startStopBtn = pill("START ROW", Color.parseColor("#0284C7"), Color.WHITE) { toggleRow() }
+        topBar.addView(startStopBtn, wrapEnd(8))
+
+        modeBtn = pill("WATER", Color.parseColor("#334155"), Color.WHITE) { toggleRaceView() }
+        topBar.addView(modeBtn, wrapEnd(8))
+
+        simBtn = pill("SIM: OFF", Color.parseColor("#334155"), Color.WHITE) { toggleSim() }
+        topBar.addView(simBtn, wrapEnd(8))
+
+        val rawBtn = pill("RAW", Color.parseColor("#334155"), Color.WHITE) { toggleRaw() }
+        topBar.addView(rawBtn, wrapEnd(8))
+
+        val histBtn = pill("HISTORY", Color.parseColor("#334155"), Color.WHITE) { showHistoryDialog() }
+        topBar.addView(histBtn)
+
+        root.addView(topBar)
+
+        // Optional live raw serial strip
+        rawSerialBox = TextView(this).apply {
+            text = "Waiting for di2 / ds2 / dd..."
+            textSize = 12f
+            fontFeatureSettings = "tnum"
+            setTextColor(Color.parseColor("#4ADE80"))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(12, 6, 12, 6)
+            visibility = View.GONE
+        }
+        root.addView(rawSerialBox, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 8 })
+
+        // Metrics strip
+        val metricsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 10)
+        }
+        val clockPair = addMetricCardWithLabel(metricsRow, "TIME", "00:00", "#FFFFFF")
+        metricClockLabel = clockPair.first
+        metricClock = clockPair.second
+        metricDist = addMetricCard(metricsRow, "DISTANCE", "0 m", "#38BDF8")
+        metricSplit = addMetricCard(metricsRow, "SPLIT /500", "--:--", "#FBBF24")
+        metricWatts = addMetricCard(metricsRow, "POWER", "0 W", "#4ADE80")
+        metricSpm = addMetricCard(metricsRow, "RHYTHM (s/m)", "0 s/m", "#E2E8F0")
+        metricDrag = addMetricCard(metricsRow, "DRAG (TAP)", "$manualTargetDrag ▾", "#38BDF8") {
+            showDragControlDialog()
+        }
+        root.addView(metricsRow)
+
+        // Collapsible Circuit / Interval Trainer cue strip (visible only when a Circuit is selected)
+        intervalStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16, 10, 16, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#162038"))
+                cornerRadius = 12f
+                setStroke(2, Color.parseColor("#F97316"))
+            }
+            visibility = View.GONE
+        }
+        intervalPhaseText = TextView(this).apply {
+            text = "WARMUP"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+        }
+        intervalStrip.addView(intervalPhaseText, wrapEnd(14))
+
+        intervalCountdownText = TextView(this).apply {
+            text = "02:00"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            fontFeatureSettings = "tnum"
+            setTextColor(Color.WHITE)
+        }
+        intervalStrip.addView(intervalCountdownText, wrapEnd(16))
+
+        intervalTargetText = TextView(this).apply {
+            text = "TARGET 18-20 s/m"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE047"))
+        }
+        intervalStrip.addView(intervalTargetText, wrapEnd(14))
+
+        intervalFeedbackText = TextView(this).apply {
+            text = "ROW TO START"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#4ADE80"))
+        }
+        intervalStrip.addView(intervalFeedbackText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        intervalNextText = TextView(this).apply {
+            text = "NEXT: SPRINT 1/6 (00:45)"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        intervalStrip.addView(intervalNextText)
+
+        root.addView(intervalStrip, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 8 })
+
+        // Main race canvas (Vertical Rockets default)
+        val canvasWrap = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0B192C"))
+                cornerRadius = 16f
+                setStroke(2, Color.parseColor("#1E3A5F"))
+            }
+            clipToOutline = true
+        }
+        waterView = ScenicWaterView(this)
+        rocketView = VerticalRocketView(this)
+        canvasWrap.addView(waterView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        canvasWrap.addView(rocketView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        waterView.visibility = View.GONE
+        rocketView.visibility = View.VISIBLE
+        root.addView(canvasWrap, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ).apply { bottomMargin = 10 })
+
+        // Full-screen streaming app launcher bar (with automatic Ghost Rocket HUD overlay!)
+        val appsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val appsLabel = TextView(this).apply {
+            text = "LAUNCH FULL-SCREEN (+ GHOST HUD):"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        appsRow.addView(appsLabel, wrapEnd(10))
+
+        val candidates = listOf(
+            "Netflix" to "com.netflix.mediaclient",
+            "Prime" to "com.amazon.avod.thirdpartyclient",
+            "Disney+" to "com.disney.disneyplus",
+            "Paramount+" to "com.cbs.app",
+            "Brave" to "com.brave.browser",
+            "YouTube" to "com.google.android.youtube",
+            "SmartTube" to "org.smarttube.stable",
+            "SmartTube" to "org.smarttube.beta",
+            "SmartTube" to "com.teamsmart.videomanager.tv",
+            "SmartTube" to "com.liskovsoft.smarttubetv.beta",
+            "NewPipe" to "org.schabi.newpipe",
+            "Plex" to "com.plexapp.android",
+            "Catch" to "app.catchrower.catch"
+        )
+        val addedLabels = mutableSetOf<String>()
+        for ((label, pkg) in candidates) {
+            if (label in addedLabels) continue
+            val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+                ?: packageManager.getLeanbackLaunchIntentForPackage(pkg)
+            if (launchIntent != null) {
+                addedLabels.add(label)
+                val btn = pill(label, Color.parseColor("#1E293B"), Color.parseColor("#38BDF8")) {
+                    launchAppFullScreen(label, pkg)
+                }
+                appsRow.addView(btn, wrapEnd(8))
+            }
+        }
+        root.addView(appsRow)
+
+        return root
+    }
+
+    private fun applyProfile(profile: FamilyProfile, showToast: Boolean = true) {
+        currentProfile = profile
+        profileStore.setActiveProfile(profile.name)
+        profileBtn.text = "👤 ${profile.name} ▾"
+        profileBtn.setTextColor(Color.parseColor(profile.accentHex))
+        (profileBtn.background as? GradientDrawable)?.setStroke(2, Color.parseColor(profile.accentHex))
+        serial.setProfile(profile.name)
+        engine.reloadGhosts(profile.name)
+        refreshStreakChip()
+        if (showToast) {
+            Toast.makeText(this, "Switched to ${profile.name}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showProfileSwitcherDialog() {
+        val profiles = profileStore.getProfiles()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 18, 24, 14)
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "Tap a name to load their ghosts, PRs & medals. Toggle Board ON/OFF per person."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, 12)
+        }
+        container.addView(subtitle)
+
+        var dialog: AlertDialog? = null
+        for (p in profiles) {
+            val isCurrent = p.name.equals(currentProfile.name, ignoreCase = true)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 6, 0, 6)
+            }
+            val selectBtn = TextView(this).apply {
+                text = if (isCurrent) "✓  ${p.name}" else "    ${p.name}"
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                setPadding(18, 12, 18, 12)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (isCurrent) "#162844" else "#0F172A"))
+                    cornerRadius = 12f
+                    setStroke(2, Color.parseColor(p.accentHex))
+                }
+                setOnClickListener {
+                    applyProfile(p)
+                    dialog?.dismiss()
+                }
+            }
+            row.addView(selectBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 10 })
+
+            val boardToggle = pill(
+                if (p.showOnLeaderboard) "🏆 Board: ON" else "Board: OFF",
+                Color.parseColor(if (p.showOnLeaderboard) "#0F766E" else "#1E293B"),
+                Color.WHITE
+            ) {
+                profileStore.setLeaderboardOptIn(p.name, !p.showOnLeaderboard)
+                if (p.name.equals(currentProfile.name, ignoreCase = true)) {
+                    currentProfile = currentProfile.copy(showOnLeaderboard = !p.showOnLeaderboard)
+                }
+                dialog?.dismiss()
+                showProfileSwitcherDialog()
+            }
+            row.addView(boardToggle)
+            container.addView(row)
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Who's Rowing?")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setNeutralButton("+ Add Profile") { _, _ -> showAddProfileDialog() }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showAddProfileDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 16, 28, 8)
+        }
+        val input = EditText(this).apply {
+            hint = "Name (e.g., Alex, Guest)"
+            setSingleLine(true)
+        }
+        val optInCheck = CheckBox(this).apply {
+            text = "Include on Family Leaderboard"
+            isChecked = true
+        }
+        box.addView(input)
+        box.addView(optInCheck)
+
+        AlertDialog.Builder(this)
+            .setTitle("Add Family Profile")
+            .setView(box)
+            .setPositiveButton("Add") { _, _ ->
+                val created = profileStore.addProfile(input.text.toString(), optInCheck.isChecked)
+                if (created != null) {
+                    applyProfile(created)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showFamilyLeaderboardDialog() {
+        val optedIn = profileStore.getProfiles().filter { it.showOnLeaderboard }
+        val ranked = optedIn.map { p -> p to db.getProfileStats(p.name) }
+            .sortedByDescending { it.second.weeklyMeters }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 18, 24, 16)
+        }
+
+        val header = TextView(this).apply {
+            text = "OPT-IN FAMILY LEADERBOARD (7-DAY METERS)"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE047"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 12)
+        }
+        container.addView(header)
+
+        if (ranked.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "No profiles opted in yet. Tap your name in the top bar to turn Board ON."
+                textSize = 14f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                gravity = Gravity.CENTER
+                setPadding(0, 12, 0, 12)
+            }
+            container.addView(empty)
+        } else {
+            val medals = listOf("🥇", "🥈", "🥉")
+            ranked.forEachIndexed { idx, (p, st) ->
+                val rankIcon = medals.getOrElse(idx) { "#${idx + 1}" }
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(16, 12, 16, 12)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#162844"))
+                        cornerRadius = 12f
+                        setStroke(2, Color.parseColor(p.accentHex))
+                    }
+                }
+                val topLine = TextView(this).apply {
+                    text = "$rankIcon  ${p.name}   —   %.0f m this week".format(st.weeklyMeters)
+                    textSize = 16f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                }
+                val subLine = TextView(this).apply {
+                    text = "Best Split: %s   •   %d rows   •   Lifetime: %.0f m   •   🔥 %dd streak".format(
+                        formatSplit(st.bestSplitSeconds),
+                        st.totalRows,
+                        st.lifetimeMeters,
+                        st.streakDays
+                    )
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                    setPadding(0, 4, 0, 0)
+                }
+                card.addView(topLine)
+                card.addView(subLine)
+                container.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 10 })
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("🏆 Family Board")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun evaluateLiveAwards(state: GhostState) {
+        val m = state.metrics
+        val dist = m.distanceMeters
+        val now = System.currentTimeMillis()
+
+        if (!goalCompletedThisRow) {
+            val hitDist = activeGoal.type == RowGoal.GoalType.DISTANCE &&
+                activeGoal.targetMeters > 0.0 && dist >= activeGoal.targetMeters
+            val hitTime = activeGoal.type == RowGoal.GoalType.TIME &&
+                activeGoal.targetSeconds > 0.0 && m.elapsedSeconds >= activeGoal.targetSeconds
+            if (hitDist || hitTime) {
+                goalCompletedThisRow = true
+                fireBanner("🏁 GOAL COMPLETE!", "${activeGoal.label} crushed — great row!", "#10B981")
+                finishRowAndShowSummary()
+                return
+            }
+        }
+
+        if (dist < 30.0) {
+            wasAheadOfAvg = state.deltaVsAvgMeters > 0.0
+            wasAheadOfYest = state.deltaVsYesterdayMeters > 0.0
+            return
+        }
+
+        val aheadYest = state.deltaVsYesterdayMeters > 2.0
+        if (aheadYest && !wasAheadOfYest && now - lastYestBannerMs > 20_000L) {
+            lastYestBannerMs = now
+            fireBanner("🏆 PASSED YESTERDAY!", "You're ahead of yesterday's pace", "#F59E0B")
+        }
+        if (aheadYest) wasAheadOfYest = true
+        else if (state.deltaVsYesterdayMeters < -3.0) wasAheadOfYest = false
+
+        val aheadAvg = state.deltaVsAvgMeters > 2.0
+        if (aheadAvg && !wasAheadOfAvg && now - lastAvgBannerMs > 20_000L) {
+            lastAvgBannerMs = now
+            fireBanner("⚡ PASSED AVERAGE!", "Faster than your rolling average", "#38BDF8")
+        }
+        if (aheadAvg) wasAheadOfAvg = true
+        else if (state.deltaVsAvgMeters < -3.0) wasAheadOfAvg = false
+
+        val yestTotal = engine.yesterdaySession?.totalDistanceMeters ?: 0.0
+        if (!surpassedYestDist && yestTotal >= 100.0 && dist > yestTotal) {
+            surpassedYestDist = true
+            fireBanner(
+                "🚀 BEAT YESTERDAY'S DISTANCE!",
+                "Past %.0f m — keep rolling!".format(yestTotal),
+                "#F97316"
+            )
+        }
+
+        val avgTotal = engine.avgSessionDistanceMeters
+        if (!surpassedAvgDist && avgTotal >= 100.0 && dist > avgTotal) {
+            surpassedAvgDist = true
+            fireBanner(
+                "🔥 BEAT AVERAGE DISTANCE!",
+                "Past your %.0f m average!".format(avgTotal),
+                "#22C55E"
+            )
+        }
+
+        if (activeGoal.type == RowGoal.GoalType.OPEN) {
+            val bucket = (dist / 500.0).toInt()
+            if (bucket > lastMilestone500 && bucket >= 1) {
+                lastMilestone500 = bucket
+                fireBanner("⭐ ${bucket * 500} m MILESTONE!", "Strong steady pace", "#A855F7")
+            }
+        }
+    }
+
+    private fun fireBanner(title: String, subtitle: String, colorHex: String) {
+        val banner = LiveAwardBanner(
+            title = title,
+            subtitle = subtitle,
+            accentColor = Color.parseColor(colorHex)
+        )
+        rocketView.triggerCelebration(banner)
+        LiveTelemetryBus.publishBanner(banner)
+    }
+
+    private fun resetAwardTrackers() {
+        peakWattsThisRow = 0
+        wasAheadOfAvg = false
+        wasAheadOfYest = false
+        lastAvgBannerMs = 0L
+        lastYestBannerMs = 0L
+        surpassedYestDist = false
+        surpassedAvgDist = false
+        lastMilestone500 = 0
+        goalCompletedThisRow = false
+        lastIntervalPhaseIdx = -1
+    }
+
+    private fun applyCircuit(workout: IntervalWorkout?) {
+        activeCircuit = workout
+        lastIntervalPhaseIdx = -1
+        if (workout == null) {
+            circuitBtn.text = "CIRCUIT ▾"
+            (circuitBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#4C1D95"))
+            intervalStrip.visibility = View.GONE
+            LiveTelemetryBus.publishIntervalState(null)
+            serial.setDrag(manualTargetDrag)
+        } else {
+            circuitBtn.text = "⚡ ${workout.name} (${circuitIntensity.badge}) ▾"
+            (circuitBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#C2410C"))
+            val goal = RowGoal(
+                type = RowGoal.GoalType.TIME,
+                targetSeconds = workout.totalSeconds.toDouble(),
+                label = "${workout.name} (${workout.totalMinutesLabel})"
+            )
+            applyGoal(goal, clearCircuit = false)
+            val preview = workout.evaluate(0.0, circuitIntensity)
+            LiveTelemetryBus.publishIntervalState(preview)
+            renderIntervalStrip(preview, latestMetrics.spm)
+        }
+    }
+
+    private fun showCircuitPicker() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 16, 24, 16)
+        }
+
+        val intensityLabel = TextView(this).apply {
+            text = "DRAG INTENSITY (LIGHT / MED / HEAVY)"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, 8)
+        }
+        container.addView(intensityLabel)
+
+        val intensityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 14)
+        }
+        var dialog: AlertDialog? = null
+        val intensityBtns = mutableListOf<Pair<CircuitIntensity, TextView>>()
+        fun refreshIntensityButtons() {
+            for ((level, btn) in intensityBtns) {
+                val active = level == circuitIntensity
+                val bg = when {
+                    !active -> "#1E293B"
+                    level == CircuitIntensity.LIGHT -> "#0F766E"
+                    level == CircuitIntensity.MEDIUM -> "#0284C7"
+                    else -> "#C2410C"
+                }
+                (btn.background as? GradientDrawable)?.apply {
+                    setColor(Color.parseColor(bg))
+                    setStroke(if (active) 2 else 0, Color.WHITE)
+                }
+            }
+        }
+        val levelSpecs = listOf(
+            CircuitIntensity.LIGHT to "Light (70-125)",
+            CircuitIntensity.MEDIUM to "Med (85-185)",
+            CircuitIntensity.HEAVY to "Heavy (85-275)"
+        )
+        for ((idx, pair) in levelSpecs.withIndex()) {
+            val (level, text) = pair
+            val btn = pill(text, Color.parseColor("#1E293B"), Color.WHITE) {
+                circuitIntensity = level
+                refreshIntensityButtons()
+                if (activeCircuit != null) {
+                    applyCircuit(activeCircuit)
+                }
+            }
+            intensityBtns.add(level to btn)
+            intensityRow.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < levelSpecs.lastIndex) marginEnd = 8
+            })
+        }
+        refreshIntensityButtons()
+        container.addView(intensityRow)
+
+        val offBtn = pill("Off (Standard Goal / Just Row)", Color.parseColor("#1E293B"), Color.parseColor("#CBD5E1")) {
+            applyCircuit(null)
+            applyGoal(RowGoal.DEFAULT, clearCircuit = true)
+            Toast.makeText(this, "Circuit mode off", Toast.LENGTH_SHORT).show()
+            dialog?.dismiss()
+        }
+        container.addView(offBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 10 })
+
+        for (workout in IntervalWorkout.PRESETS) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(16, 12, 16, 12)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (activeCircuit?.id == workout.id) "#162844" else "#0F172A"))
+                    cornerRadius = 12f
+                    setStroke(2, Color.parseColor(if (activeCircuit?.id == workout.id) "#F97316" else "#1E3A5F"))
+                }
+                setOnClickListener {
+                    applyCircuit(workout)
+                    Toast.makeText(this@MainActivity, "${workout.name} (${circuitIntensity.label})", Toast.LENGTH_SHORT).show()
+                    dialog?.dismiss()
+                }
+            }
+            val titleView = TextView(this).apply {
+                text = "⚡ ${workout.name}  (${workout.totalMinutesLabel})"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            }
+            val subView = TextView(this).apply {
+                text = workout.subtitle
+                textSize = 12f
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(0, 2, 0, 0)
+            }
+            card.addView(titleView)
+            card.addView(subView)
+            container.addView(card, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 8 })
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Circuit & Interval Trainer")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun renderIntervalStrip(state: IntervalLiveState?, currentSpm: Int) {
+        if (state == null) {
+            intervalStrip.visibility = View.GONE
+            return
+        }
+        intervalStrip.visibility = View.VISIBLE
+        val zoneColor = Color.parseColor(state.zoneColorHex)
+        (intervalStrip.background as? GradientDrawable)?.setStroke(2, zoneColor)
+        intervalPhaseText.text = "${state.phaseLabel} (${state.phaseIndex + 1}/${state.totalPhases})"
+        intervalPhaseText.setTextColor(zoneColor)
+        intervalCountdownText.text = formatClock(state.phaseRemainingSec)
+        intervalTargetText.text = "TARGET ${state.targetSpmText} • DRAG ${state.targetDrag}"
+        val (fbText, fbColor) = state.cadenceFeedback(currentSpm)
+        intervalFeedbackText.text = "$fbText  •  ${state.cue}"
+        intervalFeedbackText.setTextColor(Color.parseColor(fbColor))
+        intervalNextText.text = "NEXT: ${state.nextPhaseLabel}"
+    }
+
+    private fun applyGoal(goal: RowGoal, clearCircuit: Boolean = true) {
+        if (clearCircuit && activeCircuit != null) {
+            applyCircuit(null)
+        }
+        activeGoal = goal
+        LiveTelemetryBus.setActiveGoal(goal)
+        goalBtn.text = "GOAL: ${goal.label} ▾"
+        val header = when (goal.type) {
+            RowGoal.GoalType.DISTANCE -> "GOAL ${goal.label}"
+            RowGoal.GoalType.TIME -> "TIME GOAL • ${goal.label}"
+            RowGoal.GoalType.OPEN -> "JUST ROW • OPEN PACE"
+        }
+        rocketView.setGoalHeader(header)
+    }
+
+    private fun showGoalPicker() {
+        val labels = RowGoal.PRESETS.map { g ->
+            when (g.type) {
+                RowGoal.GoalType.DISTANCE -> "🏁 Distance: ${g.label}"
+                RowGoal.GoalType.TIME -> "⏱ Time: ${g.label}"
+                RowGoal.GoalType.OPEN -> "🌊 ${g.label} (Open Pace)"
+            }
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Choose Row Goal")
+            .setItems(labels) { _, which ->
+                applyGoal(RowGoal.PRESETS[which], clearCircuit = true)
+                Toast.makeText(this, "Goal set: ${activeGoal.label}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun refreshStreakChip() {
+        val stats = db.getProfileStats(currentProfile.name)
+        val wkStr = if (stats.weeklyMeters >= 1000.0) {
+            "%.1fk/wk".format(stats.weeklyMeters / 1000.0)
+        } else {
+            "%.0fm/wk".format(stats.weeklyMeters)
+        }
+        streakChip.text = "🔥 ${stats.streakDays}d • $wkStr"
+    }
+
+    private fun launchAppFullScreen(label: String, pkg: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
+            ?: packageManager.getLeanbackLaunchIntentForPackage(pkg)
+        if (intent == null) {
+            Toast.makeText(this, "$label is not installed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (pkg == "app.catchrower.catch") {
+            ghostOverlayActive = false
+            MediaGhostOverlayService.hide(this)
+            serial.stop()
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Allow 'Display over other apps' for RowDeck Ghost HUD", Toast.LENGTH_LONG).show()
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(permIntent)
+            return
+        }
+
+        ghostOverlayActive = true
+        MediaGhostOverlayService.show(this, pkg)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
+    }
+
+    private fun toggleRow() {
+        if (engine.isRacing) {
+            finishRowAndShowSummary()
+        } else {
+            serial.resetMetrics()
+            resetAwardTrackers()
+            simElapsedSec = 0.0
+            simDistM = 0.0
+            engine.startSession(currentProfile.name)
+            startStopBtn.text = "SAVE ROW"
+            (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B45309"))
+        }
+    }
+
+    private fun finishRowAndShowSummary() {
+        val summary = engine.stopAndSaveWithAwards(activeGoal, peakWattsThisRow, latestMetrics)
+        if (activeCircuit != null) {
+            serial.setDrag(manualTargetDrag)
+        }
+        startStopBtn.text = "START ROW"
+        (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#0284C7"))
+        if (simEnabled) {
+            simEnabled = false
+            simBtn.text = "SIM: OFF"
+            (simBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#334155"))
+        }
+        refreshStreakChip()
+        if (summary != null && summary.distanceMeters >= 5.0) {
+            if (isInForeground) {
+                showMissionSummaryDialog(summary)
+            } else {
+                pendingSummary = summary
+            }
+        } else if (isInForeground) {
+            Toast.makeText(this, "Row stopped", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showMissionSummaryDialog(summary: WorkoutSummary) {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(28, 22, 28, 20)
+        }
+
+        val headline = TextView(this).apply {
+            text = if (summary.badges.isNotEmpty()) "MISSION COMPLETE, ${currentProfile.name.uppercase()}!" else "ROW SAVED"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            gravity = Gravity.CENTER
+        }
+        body.addView(headline)
+
+        val statsLine = TextView(this).apply {
+            text = "%.0f m  •  %s  •  Avg %s /500  •  Peak %d W".format(
+                summary.distanceMeters,
+                formatClock(summary.durationSeconds),
+                formatSplit(summary.avgSplitSeconds),
+                summary.peakWatts
+            )
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 14)
+        }
+        body.addView(statsLine)
+
+        if (summary.badges.isNotEmpty()) {
+            val awardsTitle = TextView(this).apply {
+                text = "AWARDS EARNED (${summary.badges.size})"
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#94A3B8"))
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, 8)
+            }
+            body.addView(awardsTitle)
+
+            for (badge in summary.badges) {
+                val chip = TextView(this).apply {
+                    text = "${badge.icon}  ${badge.title}"
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    setPadding(18, 10, 18, 10)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#162844"))
+                        cornerRadius = 12f
+                        setStroke(2, Color.parseColor(badge.colorHex))
+                    }
+                }
+                body.addView(chip, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 8 })
+            }
+        } else {
+            val encourager = TextView(this).apply {
+                text = "Solid session logged! Keep pushing to unlock Beat Avg & Beat Yesterday medals."
+                textSize = 13f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                gravity = Gravity.CENTER
+                setPadding(0, 4, 0, 10)
+            }
+            body.addView(encourager)
+        }
+
+        val footer = TextView(this).apply {
+            text = "🔥 Streak: ${summary.streakDays} day(s)   •   7-Day Total: %.0f m".format(summary.weeklyMeters)
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE047"))
+            gravity = Gravity.CENTER
+            setPadding(0, 10, 0, 0)
+        }
+        body.addView(footer)
+
+        AlertDialog.Builder(this)
+            .setView(body)
+            .setPositiveButton("Awesome!", null)
+            .show()
+    }
+
+    private fun toggleRaceView() {
+        verticalMode = !verticalMode
+        waterView.visibility = if (verticalMode) View.GONE else View.VISIBLE
+        rocketView.visibility = if (verticalMode) View.VISIBLE else View.GONE
+        modeBtn.text = if (verticalMode) "WATER" else "ROCKET"
+    }
+
+    private fun toggleSim() {
+        simEnabled = !simEnabled
+        if (simEnabled) {
+            simElapsedSec = 0.0
+            simDistM = 0.0
+            resetAwardTrackers()
+            if (!engine.isRacing) {
+                engine.startSession(currentProfile.name)
+                startStopBtn.text = "SAVE ROW"
+                (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B45309"))
+            }
+        }
+        simBtn.text = if (simEnabled) "SIM: ON" else "SIM: OFF"
+        (simBtn.background as? GradientDrawable)?.setColor(
+            Color.parseColor(if (simEnabled) "#0F766E" else "#334155")
+        )
+    }
+
+    private fun toggleRaw() {
+        showRaw = !showRaw
+        rawSerialBox.visibility = if (showRaw) View.VISIBLE else View.GONE
+    }
+
+    private fun showHistoryDialog() {
+        val name = currentProfile.name
+        val rows = db.getRecentSessions(name, 25)
+        val stats = db.getProfileStats(name)
+        val sdf = SimpleDateFormat("MMM d, h:mm a", Locale.US)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 16, 24, 16)
+        }
+
+        // Lifetime Trophy Shelf summary header
+        val shelfHeader = TextView(this).apply {
+            text = "🏆 ${stats.totalRows} Rows  •  %.0f m Total  •  Best %s  •  Max %.0f m  •  🔥 ${stats.streakDays}d".format(
+                stats.lifetimeMeters,
+                formatSplit(stats.bestSplitSeconds),
+                stats.longestDistanceMeters
+            )
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE047"))
+            setPadding(12, 10, 12, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#162844"))
+                cornerRadius = 10f
+            }
+        }
+        container.addView(shelfHeader, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 12 })
+
+        var dialog: AlertDialog? = null
+        if (rows.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "No saved rows for $name yet."
+                textSize = 14f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setPadding(4, 8, 4, 8)
+            }
+            container.addView(empty)
+        } else {
+            for (s in rows) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, 8, 0, 8)
+                }
+                val badgeIcons = s.badges.joinToString(" ") { it.icon }
+                val infoText = buildString {
+                    append("${sdf.format(Date(s.startedAtMs))} • %.0fm • %s • %s".format(
+                        s.totalDistanceMeters,
+                        formatClock(s.durationSeconds),
+                        formatSplit(s.avgSplitSecondsPer500m)
+                    ))
+                    if (badgeIcons.isNotEmpty()) append("   $badgeIcons")
+                }
+                val info = TextView(this).apply {
+                    text = infoText
+                    textSize = 13f
+                    setTextColor(Color.WHITE)
+                }
+                row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                val del = pill("DEL", Color.parseColor("#991B1B"), Color.WHITE) {
+                    db.deleteSession(s.id)
+                    engine.reloadGhosts(name)
+                    refreshStreakChip()
+                    dialog?.dismiss()
+                    showHistoryDialog()
+                }
+                row.addView(del)
+                container.addView(row)
+            }
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("$name's Trophy Shelf (${rows.size})")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setNeutralButton("🏆 Family Board") { _, _ -> showFamilyLeaderboardDialog() }
+            .setNegativeButton("Clear All") { _, _ ->
+                db.clearAllSessions(name)
+                engine.reloadGhosts(name)
+                refreshStreakChip()
+            }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showDragControlDialog() {
+        val minDrag = 50
+        val maxDrag = 300
+        var selectedDrag = (if (lastDrag > 0.0) lastDrag.toInt() else manualTargetDrag).coerceIn(minDrag, maxDrag)
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(28, 20, 28, 18)
+        }
+
+        val valueLabel = TextView(this).apply {
+            text = "DRAG: $selectedDrag  ${dragFeelLabel(selectedDrag)}"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 14)
+        }
+        container.addView(valueLabel)
+
+        val seek = SeekBar(this).apply {
+            max = maxDrag - minDrag
+            progress = selectedDrag - minDrag
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    selectedDrag = minDrag + progress
+                    valueLabel.text = "DRAG: $selectedDrag  ${dragFeelLabel(selectedDrag)}"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    applyManualDrag(selectedDrag)
+                }
+            })
+        }
+        container.addView(seek, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 16 })
+
+        val stepRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 14)
+        }
+        stepRow.addView(pill("- 10", Color.parseColor("#1E293B"), Color.WHITE) {
+            selectedDrag = (selectedDrag - 10).coerceIn(minDrag, maxDrag)
+            seek.progress = selectedDrag - minDrag
+            applyManualDrag(selectedDrag)
+        }, wrapEnd(10))
+        stepRow.addView(pill("- 5", Color.parseColor("#1E293B"), Color.WHITE) {
+            selectedDrag = (selectedDrag - 5).coerceIn(minDrag, maxDrag)
+            seek.progress = selectedDrag - minDrag
+            applyManualDrag(selectedDrag)
+        }, wrapEnd(16))
+        stepRow.addView(pill("+ 5", Color.parseColor("#1E293B"), Color.WHITE) {
+            selectedDrag = (selectedDrag + 5).coerceIn(minDrag, maxDrag)
+            seek.progress = selectedDrag - minDrag
+            applyManualDrag(selectedDrag)
+        }, wrapEnd(10))
+        stepRow.addView(pill("+ 10", Color.parseColor("#1E293B"), Color.WHITE) {
+            selectedDrag = (selectedDrag + 10).coerceIn(minDrag, maxDrag)
+            seek.progress = selectedDrag - minDrag
+            applyManualDrag(selectedDrag)
+        })
+        container.addView(stepRow)
+
+        val presets = listOf(
+            "70 Light" to 70,
+            "104 Water" to 104,
+            "150 Firm" to 150,
+            "220 Heavy" to 220,
+            "300 Max" to 300
+        )
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        for ((label, dragVal) in presets) {
+            val bg = if (dragVal == 104) Color.parseColor("#0F766E") else Color.parseColor("#1E293B")
+            presetRow.addView(pill(label, bg, Color.WHITE) {
+                selectedDrag = dragVal
+                seek.progress = selectedDrag - minDrag
+                applyManualDrag(selectedDrag)
+            }, wrapEnd(8))
+        }
+        container.addView(presetRow)
+
+        val note = TextView(this).apply {
+            text = "Sends Cl <drag> directly to Hydrow brake controller. Circuits auto-adjust drag per phase."
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, 14, 0, 0)
+        }
+        container.addView(note)
+
+        AlertDialog.Builder(this)
+            .setTitle("Hydrow Drag / Resistance")
+            .setView(container)
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun applyManualDrag(drag: Int) {
+        manualTargetDrag = drag.coerceIn(50, 300)
+        serial.setDrag(manualTargetDrag)
+        metricDrag.text = "$manualTargetDrag ▾"
+    }
+
+    private fun dragFeelLabel(drag: Int): String = when {
+        drag < 90 -> "(Light)"
+        drag in 90..115 -> "(Water Feel)"
+        drag in 116..140 -> "(Firm)"
+        drag in 141..175 -> "(Heavy)"
+        else -> "(Max Power)"
+    }
+
+    private fun addMetricCard(
+        parent: LinearLayout,
+        label: String,
+        value: String,
+        colorHex: String,
+        onClick: (() -> Unit)? = null
+    ): TextView = addMetricCardWithLabel(parent, label, value, colorHex, onClick).second
+
+    private fun addMetricCardWithLabel(
+        parent: LinearLayout,
+        label: String,
+        value: String,
+        colorHex: String,
+        onClick: (() -> Unit)? = null
+    ): Pair<TextView, TextView> {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(14, 8, 14, 8)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F172A"))
+                cornerRadius = 12f
+                if (onClick != null) {
+                    setStroke(2, Color.parseColor("#0284C7"))
+                }
+            }
+            if (onClick != null) {
+                setOnClickListener { onClick() }
+            }
+        }
+        val lblView = TextView(this).apply {
+            text = label
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        card.addView(lblView)
+        val valView = TextView(this).apply {
+            text = value
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            fontFeatureSettings = "tnum"
+            setTextColor(Color.parseColor(colorHex))
+        }
+        card.addView(valView)
+        parent.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+        return lblView to valView
+    }
+
+    private fun pill(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(fg)
+            gravity = Gravity.CENTER
+            setPadding(12, 8, 12, 8)
+            background = GradientDrawable().apply {
+                setColor(bg)
+                cornerRadius = 10f
+            }
+            setOnClickListener { onClick() }
+        }
+
+    private fun wrapEnd(px: Int): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = px }
+}
