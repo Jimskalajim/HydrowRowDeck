@@ -42,6 +42,7 @@ import com.jimyvon.hydrowrowdeck.serial.HydrowSerialClient
 import com.jimyvon.hydrowrowdeck.telemetry.LiveTelemetryBus
 import com.jimyvon.hydrowrowdeck.ui.ScenicWaterView
 import com.jimyvon.hydrowrowdeck.ui.VerticalRocketView
+import com.jimyvon.hydrowrowdeck.ui.VideoWorkoutPlayerView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,6 +74,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var intervalTargetText: TextView
     private lateinit var intervalFeedbackText: TextView
     private lateinit var intervalNextText: TextView
+    private lateinit var intervalVideoBtn: TextView
+    private lateinit var videoPlayerView: VideoWorkoutPlayerView
     private lateinit var rawSerialBox: TextView
     private lateinit var metricWatts: TextView
     private lateinit var metricSplit: TextView
@@ -91,6 +94,11 @@ class MainActivity : AppCompatActivity() {
     private var activeCircuit: IntervalWorkout? = null
     private var circuitIntensity: CircuitIntensity = CircuitIntensity.MEDIUM
     private var lastIntervalPhaseIdx: Int = -1
+    private var videoWorkoutActive = false
+    private var videoPlaybackSec = -1.0
+    private var videoIsPlaying = false
+    private var circuitWallClockStartMs = 0L
+    private var lastCircuitSyncSeenMs = 0L
     private var verticalMode = true // Default straight into Vertical Rockets
     private var isInForeground = false
     private var ghostOverlayActive = false
@@ -144,16 +152,30 @@ class MainActivity : AppCompatActivity() {
             val state = engine.computeState(live, LiveTelemetryBus.serviceConnected.value)
             LiveTelemetryBus.publishGhostState(state)
 
+            val syncTrigger = LiveTelemetryBus.circuitSyncTrigger.value
+            if (syncTrigger > lastCircuitSyncSeenMs) {
+                lastCircuitSyncSeenMs = syncTrigger
+                circuitWallClockStartMs = System.currentTimeMillis()
+                lastIntervalPhaseIdx = -1
+            }
+
             val circuit = activeCircuit
             val intervalState: IntervalLiveState? = if (circuit != null) {
-                val elapsed = if (engine.isRacing) live.elapsedSeconds else 0.0
+                val elapsed = when {
+                    videoWorkoutActive && videoPlaybackSec >= 0.0 ->
+                        (videoPlaybackSec - circuit.videoStartSec).coerceAtLeast(0.0)
+                    circuitWallClockStartMs > 0L ->
+                        ((System.currentTimeMillis() - circuitWallClockStartMs) / 1000.0).coerceAtLeast(0.0)
+                    engine.isRacing -> live.elapsedSeconds
+                    else -> 0.0
+                }
                 circuit.evaluate(elapsed, circuitIntensity)
             } else {
                 null
             }
             LiveTelemetryBus.publishIntervalState(intervalState)
 
-            if (engine.isRacing && intervalState != null) {
+            if ((engine.isRacing || videoWorkoutActive) && intervalState != null) {
                 if (intervalState.phaseIndex != lastIntervalPhaseIdx) {
                     lastIntervalPhaseIdx = intervalState.phaseIndex
                     serial.setDrag(intervalState.targetDrag)
@@ -193,14 +215,21 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 renderIntervalStrip(intervalState, m.spm)
+                if (videoWorkoutActive) {
+                    videoPlayerView.updateHud(
+                        intervalState,
+                        m,
+                        lastDrag,
+                        intervalState?.targetDrag ?: manualTargetDrag
+                    )
+                }
 
-                // Hold screen awake only while actively rowing (or within 30s of last stroke)
-                // so Android's 5-minute screen timeout turns the display off cleanly when idle.
+                // Hold screen awake only while actively rowing, watching a synced video, or within 30s of last stroke
                 val nowMs = System.currentTimeMillis()
-                if (engine.isRacing || m.watts > 5 || m.spm > 0) {
+                if (engine.isRacing || videoIsPlaying || m.watts > 5 || m.spm > 0) {
                     lastRowActivityMs = nowMs
                 }
-                val wantAwake = engine.isRacing || (lastRowActivityMs > 0L && nowMs - lastRowActivityMs < 30_000L)
+                val wantAwake = engine.isRacing || videoWorkoutActive || (lastRowActivityMs > 0L && nowMs - lastRowActivityMs < 30_000L)
                 if (wantAwake != screenHeldAwake) {
                     screenHeldAwake = wantAwake
                     if (wantAwake) {
@@ -272,6 +301,10 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         isInForeground = false
         ghostOverlayActive = false
+        videoWorkoutActive = false
+        if (::videoPlayerView.isInitialized) {
+            videoPlayerView.destroyPlayer()
+        }
         MediaGhostOverlayService.hide(this)
         handler.removeCallbacks(uiTick)
         serial.stop()
@@ -279,6 +312,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildRoot(): View {
+        val outer = FrameLayout(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#060E1A"))
@@ -418,7 +452,12 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#94A3B8"))
         }
-        intervalStrip.addView(intervalNextText)
+        intervalStrip.addView(intervalNextText, wrapEnd(10))
+
+        intervalVideoBtn = pill("🎬 WATCH VIDEO", Color.parseColor("#0284C7"), Color.WHITE) {
+            activeCircuit?.let { if (it.hasVideo) launchEmbeddedVideoWorkout(it) }
+        }.apply { visibility = View.GONE }
+        intervalStrip.addView(intervalVideoBtn)
 
         root.addView(intervalStrip, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -495,7 +534,27 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(appsRow)
 
-        return root
+        outer.addView(root, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        videoPlayerView = VideoWorkoutPlayerView(
+            context = this,
+            onVideoClockUpdate = { sec, playing ->
+                videoPlaybackSec = sec
+                videoIsPlaying = playing
+            },
+            onTapDrag = { showDragControlDialog() },
+            onOpenSmartTube = { vid, sec -> openVideoInSmartTube(vid, sec) },
+            onExitVideo = { closeEmbeddedVideoWorkout() }
+        ).apply { visibility = View.GONE }
+        outer.addView(videoPlayerView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        return outer
     }
 
     private fun applyProfile(profile: FamilyProfile, showToast: Boolean = true) {
@@ -881,15 +940,27 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     applyCircuit(workout)
-                    Toast.makeText(this@MainActivity, "${workout.name} (${circuitIntensity.label})", Toast.LENGTH_SHORT).show()
                     dialog?.dismiss()
+                    if (workout.hasVideo) {
+                        if (!engine.isRacing) toggleRow()
+                        circuitWallClockStartMs = System.currentTimeMillis()
+                        lastIntervalPhaseIdx = -1
+                        openVideoInSmartTube(workout.videoId!!, workout.videoStartSec)
+                    } else {
+                        circuitWallClockStartMs = 0L
+                        Toast.makeText(this@MainActivity, "${workout.name} (${circuitIntensity.label})", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             val titleView = TextView(this).apply {
-                text = "⚡ ${workout.name}  (${workout.totalMinutesLabel})"
+                text = if (workout.hasVideo) {
+                    "🎬 ${workout.name}  (${workout.totalMinutesLabel})  •  1-TAP VIDEO SYNC"
+                } else {
+                    "⚡ ${workout.name}  (${workout.totalMinutesLabel})"
+                }
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(if (workout.hasVideo) Color.parseColor("#38BDF8") else Color.WHITE)
             }
             val subView = TextView(this).apply {
                 text = workout.subtitle
@@ -928,6 +999,64 @@ class MainActivity : AppCompatActivity() {
         intervalFeedbackText.text = "$fbText  •  ${state.cue}"
         intervalFeedbackText.setTextColor(Color.parseColor(fbColor))
         intervalNextText.text = "NEXT: ${state.nextPhaseLabel}"
+        intervalVideoBtn.visibility = if (activeCircuit?.hasVideo == true) View.VISIBLE else View.GONE
+    }
+
+    private fun launchEmbeddedVideoWorkout(workout: IntervalWorkout) {
+        val vid = workout.videoId ?: return
+        circuitWallClockStartMs = System.currentTimeMillis()
+        lastIntervalPhaseIdx = -1
+        openVideoInSmartTube(vid, workout.videoStartSec)
+    }
+
+    private fun closeEmbeddedVideoWorkout() {
+        videoWorkoutActive = false
+        videoIsPlaying = false
+        videoPlaybackSec = -1.0
+        videoPlayerView.visibility = View.GONE
+        if (activeCircuit != null && !engine.isRacing) {
+            serial.setDrag(manualTargetDrag)
+        }
+    }
+
+    private fun openVideoInSmartTube(videoId: String, startSec: Int) {
+        videoPlayerView.stopVideo()
+        closeEmbeddedVideoWorkout()
+        val uri = Uri.Builder()
+            .scheme("https")
+            .authority("www.youtube.com")
+            .appendPath("watch")
+            .appendQueryParameter("v", videoId)
+            .appendQueryParameter("t", "${startSec}s")
+            .build()
+        val smartTubePkgs = listOf(
+            "org.smarttube.stable",
+            "org.smarttube.beta",
+            "com.teamsmart.videomanager.tv",
+            "com.liskovsoft.smarttubetv.beta"
+        )
+        val installedPkg = smartTubePkgs.firstOrNull {
+            packageManager.getLaunchIntentForPackage(it) != null ||
+                packageManager.getLeanbackLaunchIntentForPackage(it) != null
+        }
+        if (installedPkg != null) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)) {
+                ghostOverlayActive = true
+                MediaGhostOverlayService.show(this, installedPkg)
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage(installedPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(intent)
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
     }
 
     private fun applyGoal(goal: RowGoal, clearCircuit: Boolean = true) {
@@ -1022,6 +1151,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun finishRowAndShowSummary() {
         val summary = engine.stopAndSaveWithAwards(activeGoal, peakWattsThisRow, latestMetrics)
+        circuitWallClockStartMs = 0L
         if (activeCircuit != null) {
             serial.setDrag(manualTargetDrag)
         }

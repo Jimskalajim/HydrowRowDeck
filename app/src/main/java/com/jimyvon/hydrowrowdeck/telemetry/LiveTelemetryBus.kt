@@ -33,6 +33,9 @@ object LiveTelemetryBus {
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
 
+    private val _circuitSyncTrigger = MutableStateFlow(0L)
+    val circuitSyncTrigger: StateFlow<Long> = _circuitSyncTrigger.asStateFlow()
+
     fun publish(metrics: RowingMetrics) {
         _liveMetrics.value = metrics
     }
@@ -55,5 +58,9 @@ object LiveTelemetryBus {
 
     fun setServiceConnected(connected: Boolean) {
         _serviceConnected.value = connected
+    }
+
+    fun triggerCircuitSync() {
+        _circuitSyncTrigger.value = System.currentTimeMillis()
     }
 }

@@ -47,6 +47,7 @@ class MediaGhostOverlayService : Service() {
     private var metricsLine1: TextView? = null
     private var metricsLine2: TextView? = null
     private var intervalLine: TextView? = null
+    private var syncBtn: TextView? = null
     private var opacityBtn: TextView? = null
     private var activeMediaPackage: String? = null
 
@@ -93,12 +94,13 @@ class MediaGhostOverlayService : Service() {
             intervalLine?.apply {
                 if (interval != null) {
                     visibility = View.VISIBLE
-                    text = "${interval.phaseLabel} ${formatClock(interval.phaseRemainingSec)} • ${interval.targetSpmText}"
+                    text = "${interval.phaseLabel} ${formatClock(interval.phaseRemainingSec)} • D${interval.targetDrag}"
                     setTextColor(Color.parseColor(interval.zoneColorHex))
                 } else {
                     visibility = View.GONE
                 }
             }
+            syncBtn?.visibility = if (interval != null) View.VISIBLE else View.GONE
 
             handler.postDelayed(this, 160L)
         }
@@ -259,12 +261,23 @@ class MediaGhostOverlayService : Service() {
                 setStroke(2, Color.argb(170, 56, 189, 248))
             }
         }
+        syncBtn = makePill("⏱ SYNC NOW", Color.parseColor("#0F766E"), Color.WHITE) {
+            LiveTelemetryBus.triggerCircuitSync()
+            syncBtn?.text = "✓ SYNCED"
+            handler.postDelayed({ syncBtn?.text = "⏱ SYNC NOW" }, 1500L)
+        }.apply {
+            visibility = if (LiveTelemetryBus.intervalState.value != null) View.VISIBLE else View.GONE
+        }
         opacityBtn = makePill(opacityModes[opacityIdx].second, Color.parseColor("#1E293B"), Color.parseColor("#E2E8F0")) {
             cycleOpacity()
         }
         val closeHomeBtn = makePill("✕ CLOSE & HOME", Color.parseColor("#DC2626"), Color.WHITE) {
             closeMediaAndReturnHome()
         }
+        controls.addView(syncBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = 8 })
         controls.addView(opacityBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT

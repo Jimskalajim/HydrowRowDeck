@@ -12,7 +12,9 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
   - **Tabata Blast (8 min)** — 8× (20s All-Out / 10s Float)
   - **Steady Build (15 min)** — Base → Tempo → Final Push
   - **Techno HIIT 45/15 (20 min)** — 20× (45s Drop / 15s Breathe), synced 1:1 with 20-minute 45/15 EDM/Techno timer mixes
-  - **RowBeats 20/40 (20 min)** — 15× (20s Blast / 40s Cruise), beat-synced for 128 BPM mixes
+  - **🎬 RowBeats 20/40 (Video, 33 min)** — 1-tap ad-free SmartTube launch skipping straight to warmup (`2:01`) with 27× (20s Blast / 40s Cruise) + auto-drag and a **`⏱ SYNC NOW`** button on the floating Ghost HUD
+  - **🎬 RowBeats Onslaught (Video, 23 min)** — 1-tap ad-free SmartTube launch skipping to warmup (`1:52`) + 15× (40s Push / 20s Glide) + auto-drag
+  - **🎬 Tech House 60/20 (Video, 20 min)** — 1-tap ad-free SmartTube launch (`0:00`) + 15× (60s Drive / 20s Float) + auto-drag
   - Automatically shifts Hydrow drag on every phase transition and restores your base drag when the workout ends.
 - **Ghost Rocket & Scenic Water Race Views:** Smooth flywheel glide physics, combo cruise + afterburner rocket exhaust, live racing against your **Yesterday** and **Rolling Average** ghosts, mid-row award banners, and post-row Mission Complete medal summaries.
 - **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Launch Netflix, Prime Video, Disney+, Paramount+, Brave, or SmartTube full-screen with a floating smoked-glass Ghost Rocket HUD, opacity cycler, live interval readout, and a one-tap **`✕ CLOSE & HOME`** button.

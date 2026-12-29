@@ -53,8 +53,12 @@ data class IntervalWorkout(
     val id: String,
     val name: String,
     val subtitle: String,
-    val phases: List<IntervalPhase>
+    val phases: List<IntervalPhase>,
+    val videoId: String? = null,
+    val videoStartSec: Int = 0
 ) {
+    val hasVideo: Boolean
+        get() = !videoId.isNullOrBlank()
     val totalSeconds: Int
         get() = phases.sumOf { it.durationSeconds }
 
@@ -179,18 +183,53 @@ data class IntervalWorkout(
                     }
                 }
             ),
-            // 6) RowBeats 20/40 Sprints (20 min — explosive power bursts on the beat)
+            // 6) RowBeats 20/40 HIIT — Video-Synced to RowAlong (3pFkxhHcUX4)
+            // Video chapters: 02:01 Warmup (4m) -> 06:01 RowBeats 20/40 (27m) -> 33:01 Cooldown
             IntervalWorkout(
                 id = "rowbeats_20_40",
-                name = "RowBeats 20/40",
-                subtitle = "20 min • 15x (20s Blast D145 / 40s Cruise D85)",
+                name = "RowBeats 20/40 (Video)",
+                subtitle = "33 min • Video-Synced 27x (20s Blast / 40s Cruise) + Auto-Drag",
+                videoId = "3pFkxhHcUX4",
+                videoStartSec = 121,
                 phases = buildList {
-                    add(IntervalPhase("WARMUP", 180, 18, 20, "#38BDF8", "Find the 128 BPM groove (1 stroke / 6 beats)", targetDrag = 95))
-                    for (round in 1..15) {
-                        add(IntervalPhase("BLAST $round/15", 20, 30, 34, "#EC4899", "1 stroke / 4 beats — explosive power!", targetDrag = 145))
-                        add(IntervalPhase("CRUISE $round/15", 40, 18, 20, "#22C55E", "Smooth glide — shake out the legs", targetDrag = 85))
+                    add(IntervalPhase("WARMUP", 240, 18, 20, "#38BDF8", "RowAlong warmup — find the house beat", targetDrag = 95))
+                    for (round in 1..27) {
+                        add(IntervalPhase("BLAST $round/27", 20, 30, 34, "#EC4899", "20s explosive sprint — drive hard!", targetDrag = 145))
+                        add(IntervalPhase("CRUISE $round/27", 40, 18, 20, "#22C55E", "40s smooth recovery — breathe deep", targetDrag = 85))
                     }
-                    add(IntervalPhase("COOLDOWN", 120, 16, 18, "#60A5FA", "Easy paddle as the beat fades", targetDrag = 85))
+                    add(IntervalPhase("COOLDOWN", 160, 16, 18, "#60A5FA", "Easy paddle as the beat fades", targetDrag = 85))
+                }
+            ),
+            // 7) RowBeats Cardio Onslaught — Video-Synced to RowAlong (RcHbMRxC0KI)
+            // Video chapters: 01:52 Warmup (~6m10s) -> 08:02 RowBeats #4 (15m) -> 23:02 Cooldown
+            IntervalWorkout(
+                id = "rowbeats_onslaught_20",
+                name = "RowBeats Onslaught (Video)",
+                subtitle = "23 min • Video-Synced 5m Warmup + 15m Beat Intervals + Auto-Drag",
+                videoId = "RcHbMRxC0KI",
+                videoStartSec = 112,
+                phases = buildList {
+                    add(IntervalPhase("WARMUP", 370, 18, 20, "#38BDF8", "Warmup — lock into the beat", targetDrag = 95))
+                    for (round in 1..15) {
+                        add(IntervalPhase("PUSH $round/15", 40, 26, 30, "#F97316", "40s beat push — strong leg drive!", targetDrag = 138))
+                        add(IntervalPhase("GLIDE $round/15", 20, 18, 20, "#22C55E", "20s active recovery — stay loose", targetDrag = 85))
+                    }
+                    add(IntervalPhase("COOLDOWN", 145, 16, 18, "#60A5FA", "Smooth cooldown strokes", targetDrag = 85))
+                }
+            ),
+            // 8) Tech House 60/20 — Video-Synced to Hypnose SMB House Timer (vAU5W605QuE)
+            // 15 rounds of 60s Drive / 20s Float (20 min total)
+            IntervalWorkout(
+                id = "tech_house_60_20",
+                name = "Tech House 60/20 (Video)",
+                subtitle = "20 min • Video-Synced 15x (60s Drive / 20s Float) + Auto-Drag",
+                videoId = "vAU5W605QuE",
+                videoStartSec = 0,
+                phases = buildList {
+                    for (round in 1..15) {
+                        add(IntervalPhase("DRIVE $round/15", 60, 24, 28, "#A855F7", "60s sustained house-beat drive!", targetDrag = 135))
+                        add(IntervalPhase("FLOAT $round/15", 20, 16, 20, "#22C55E", "20s light spin — reset for next drop", targetDrag = 80))
+                    }
                 }
             )
         )
