@@ -43,6 +43,7 @@ import com.jimyvon.rowdeck.model.formatSplit
 import com.jimyvon.rowdeck.overlay.MediaGhostOverlayService
 import com.jimyvon.rowdeck.serial.RowerSerialClient
 import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.ui.PredatorChaseView
 import com.jimyvon.rowdeck.ui.ScenicWaterView
 import com.jimyvon.rowdeck.ui.VerticalRocketView
 import com.jimyvon.rowdeck.ui.VideoWorkoutPlayerView
@@ -67,6 +68,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rocketView: VerticalRocketView
     private lateinit var waterView: ScenicWaterView
+    private lateinit var chaseView: PredatorChaseView
     private lateinit var profileBtn: TextView
     private lateinit var statusChip: TextView
     private lateinit var streakChip: TextView
@@ -92,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var metricClockLabel: TextView
     private lateinit var startStopBtn: TextView
     private lateinit var modeBtn: TextView
+    private lateinit var chaseBtn: TextView
     private lateinit var simBtn: TextView
 
     private val handler = Handler(Looper.getMainLooper())
@@ -106,6 +109,7 @@ class MainActivity : AppCompatActivity() {
     private var circuitWallClockStartMs = 0L
     private var lastCircuitSyncSeenMs = 0L
     private var verticalMode = true // Default straight into Vertical Rockets
+    private var chaseMode = false
     private var isInForeground = false
     private var ghostOverlayActive = false
     private var pendingSummary: WorkoutSummary? = null
@@ -137,7 +141,11 @@ class MainActivity : AppCompatActivity() {
 
     private val uiTick = object : Runnable {
         override fun run() {
-            val tickMs = if (isInForeground) 100L else 160L
+            val tickMs = when {
+                isInForeground && chaseMode -> 33L
+                isInForeground -> 100L
+                else -> 160L
+            }
             val dtSec = tickMs / 1000.0
             val base = if (simEnabled) {
                 simElapsedSec += dtSec
@@ -210,10 +218,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (isInForeground) {
-                if (verticalMode) {
-                    rocketView.updateState(state)
-                } else {
-                    waterView.updateState(state)
+                when {
+                    chaseMode -> chaseView.updateState(state)
+                    verticalMode -> rocketView.updateState(state)
+                    else -> waterView.updateState(state)
                 }
 
                 val m = state.metrics
@@ -397,6 +405,9 @@ class MainActivity : AppCompatActivity() {
         modeBtn = pill("WATER", Color.parseColor("#334155"), Color.WHITE) { toggleRaceView() }
         topBar.addView(modeBtn, wrapEnd(8))
 
+        chaseBtn = pill("🦈 CHASE", Color.parseColor("#1E3A5F"), Color.parseColor("#38BDF8")) { toggleChaseMode() }
+        topBar.addView(chaseBtn, wrapEnd(8))
+
         simBtn = pill("SIM: OFF", Color.parseColor("#334155"), Color.WHITE) { toggleSim() }
         topBar.addView(simBtn, wrapEnd(8))
 
@@ -519,6 +530,18 @@ class MainActivity : AppCompatActivity() {
         }
         waterView = ScenicWaterView(this)
         rocketView = VerticalRocketView(this)
+        chaseView = PredatorChaseView(this).apply {
+            onRequestDrag = { targetDrag ->
+                if (chaseMode && activeCircuit == null) {
+                    serial.setDrag(targetDrag)
+                }
+            }
+            onDynamicDragToggled = { enabled ->
+                if (!enabled && activeCircuit == null) {
+                    serial.setDrag(manualTargetDrag)
+                }
+            }
+        }
         canvasWrap.addView(waterView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -527,8 +550,13 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        canvasWrap.addView(chaseView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
         waterView.visibility = View.GONE
         rocketView.visibility = View.VISIBLE
+        chaseView.visibility = View.GONE
         root.addView(canvasWrap, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             0,
@@ -609,6 +637,7 @@ class MainActivity : AppCompatActivity() {
         (profileBtn.background as? GradientDrawable)?.setStroke(2, Color.parseColor(profile.accentHex))
         serial.setProfile(profile.name)
         engine.reloadGhosts(profile.name)
+        chaseView.setProfile(profile.name)
         refreshStreakChip()
         if (showToast) {
             Toast.makeText(this, "Switched to ${profile.name}", Toast.LENGTH_SHORT).show()
@@ -1387,10 +1416,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleRaceView() {
-        verticalMode = !verticalMode
+        if (chaseMode) {
+            chaseMode = false
+            chaseView.visibility = View.GONE
+            (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#1E3A5F"))
+            if (activeCircuit == null) serial.setDrag(manualTargetDrag)
+        } else {
+            verticalMode = !verticalMode
+        }
         waterView.visibility = if (verticalMode) View.GONE else View.VISIBLE
         rocketView.visibility = if (verticalMode) View.VISIBLE else View.GONE
         modeBtn.text = if (verticalMode) "WATER" else "ROCKET"
+    }
+
+    private fun toggleChaseMode() {
+        chaseMode = !chaseMode
+        if (chaseMode) {
+            waterView.visibility = View.GONE
+            rocketView.visibility = View.GONE
+            chaseView.visibility = View.VISIBLE
+            chaseView.setProfile(currentProfile.name)
+            chaseView.resetRun()
+            (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B91C1C"))
+        } else {
+            chaseView.visibility = View.GONE
+            waterView.visibility = if (verticalMode) View.GONE else View.VISIBLE
+            rocketView.visibility = if (verticalMode) View.VISIBLE else View.GONE
+            (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#1E3A5F"))
+            if (activeCircuit == null) serial.setDrag(manualTargetDrag)
+        }
     }
 
     private fun toggleSim() {
