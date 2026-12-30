@@ -868,7 +868,7 @@ class MainActivity : AppCompatActivity() {
         homeDashboardView.updateHeader(currentProfile, stats, pullToStart, displayDrag)
         homeDashboardView.updateLiveStatus(latestRowerStatus, displayDrag, hr)
 
-        // Row 1: Workouts & Circuits
+        // Row 1: Workouts & Circuits (on-screen goals & interval circuits)
         val workoutCards = mutableListOf(
             HomeCardItem(
                 id = "wk_quick_2k",
@@ -882,19 +882,6 @@ class MainActivity : AppCompatActivity() {
                 launchPreferredGameFromWorkout()
             },
             HomeCardItem(
-                id = "wk_just_row",
-                icon = "🌊",
-                title = "Just Row Scenic",
-                subtitle = "Open pace + Maligne Lake video",
-                accentHex = "#06B6D4"
-            ) {
-                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_WORKOUTS, "wk_just_row")
-                val openGoal = RowGoal.PRESETS.firstOrNull { it.type == RowGoal.GoalType.OPEN } ?: RowGoal.DEFAULT
-                applyGoal(openGoal, clearCircuit = true)
-                if (!engine.isRacing) toggleRow()
-                openVideoInSmartTube(JUST_ROW_SCENIC_VIDEO_ID, JUST_ROW_SCENIC_START_SEC)
-            },
-            HomeCardItem(
                 id = "wk_goal_picker",
                 icon = "🎯",
                 title = "Choose Goal",
@@ -905,31 +892,61 @@ class MainActivity : AppCompatActivity() {
                 showGoalPicker(openActiveRowOnSelect = true)
             }
         )
-        for (workout in IntervalWorkout.PRESETS) {
+        for (workout in IntervalWorkout.PRESETS.filter { !it.hasVideo }) {
             val cardId = "wk_${workout.id}"
             workoutCards.add(
                 HomeCardItem(
                     id = cardId,
-                    icon = if (workout.hasVideo) "🎬" else "⚡",
+                    icon = "⚡",
                     title = "${workout.name} (${workout.totalMinutesLabel})",
                     subtitle = workout.subtitle,
-                    accentHex = if (workout.hasVideo) "#38BDF8" else "#F97316"
+                    accentHex = "#F97316"
                 ) {
                     launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_WORKOUTS, cardId)
                     applyCircuit(workout)
-                    if (workout.hasVideo) {
-                        if (!engine.isRacing) toggleRow()
-                        circuitWallClockStartMs = System.currentTimeMillis()
-                        lastIntervalPhaseIdx = -1
-                        openVideoInSmartTube(workout.videoId!!, workout.videoStartSec)
-                    } else {
-                        circuitWallClockStartMs = 0L
-                        launchPreferredGameFromWorkout()
-                    }
+                    circuitWallClockStartMs = 0L
+                    launchPreferredGameFromWorkout()
                 }
             )
         }
         val sortedWorkouts = launcherPrefs.sortRowByRecent(name, LauncherPrefs.ROW_WORKOUTS, workoutCards) { it.id }
+
+        // Row 2: Video Workouts (1-Tap SmartTube + Ghost HUD)
+        val videoWorkoutCards = mutableListOf(
+            HomeCardItem(
+                id = "vid_just_row",
+                icon = "🌊",
+                title = "Just Row Scenic (60m)",
+                subtitle = "Maligne Lake 4K video + Ghost HUD",
+                accentHex = "#06B6D4"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_VIDEO_WORKOUTS, "vid_just_row")
+                val openGoal = RowGoal.PRESETS.firstOrNull { it.type == RowGoal.GoalType.OPEN } ?: RowGoal.DEFAULT
+                applyGoal(openGoal, clearCircuit = true)
+                if (!engine.isRacing) toggleRow()
+                openVideoInSmartTube(JUST_ROW_SCENIC_VIDEO_ID, JUST_ROW_SCENIC_START_SEC)
+            }
+        )
+        for (workout in IntervalWorkout.PRESETS.filter { it.hasVideo }) {
+            val cardId = "vid_${workout.id}"
+            videoWorkoutCards.add(
+                HomeCardItem(
+                    id = cardId,
+                    icon = "🎬",
+                    title = "${workout.name} (${workout.totalMinutesLabel})",
+                    subtitle = workout.subtitle,
+                    accentHex = "#38BDF8"
+                ) {
+                    launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_VIDEO_WORKOUTS, cardId)
+                    applyCircuit(workout)
+                    if (!engine.isRacing) toggleRow()
+                    circuitWallClockStartMs = System.currentTimeMillis()
+                    lastIntervalPhaseIdx = -1
+                    openVideoInSmartTube(workout.videoId!!, workout.videoStartSec)
+                }
+            )
+        }
+        val sortedVideoWorkouts = launcherPrefs.sortRowByRecent(name, LauncherPrefs.ROW_VIDEO_WORKOUTS, videoWorkoutCards) { it.id }
 
         // Row 2: Rowing Games
         val gameCards = listOf(
@@ -1115,6 +1132,11 @@ class MainActivity : AppCompatActivity() {
                     title = "Workouts & Circuits",
                     items = sortedWorkouts,
                     lastUsedId = launcherPrefs.getLastUsedCardId(name, LauncherPrefs.ROW_WORKOUTS)
+                ),
+                HomeDashboardView.RowSpec(
+                    title = "Video Workouts (SmartTube)",
+                    items = sortedVideoWorkouts,
+                    lastUsedId = launcherPrefs.getLastUsedCardId(name, LauncherPrefs.ROW_VIDEO_WORKOUTS)
                 ),
                 HomeDashboardView.RowSpec(
                     title = "Rowing Games",
@@ -1767,7 +1789,11 @@ class MainActivity : AppCompatActivity() {
                     setStroke(2, Color.parseColor(if (activeCircuit?.id == workout.id) "#F97316" else "#1E3A5F"))
                 }
                 setOnClickListener {
-                    launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_WORKOUTS, "wk_${workout.id}")
+                    if (workout.hasVideo) {
+                        launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_VIDEO_WORKOUTS, "vid_${workout.id}")
+                    } else {
+                        launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_WORKOUTS, "wk_${workout.id}")
+                    }
                     applyCircuit(workout)
                     dialog?.dismiss()
                     if (workout.hasVideo) {

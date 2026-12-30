@@ -143,10 +143,13 @@ class RowerSerialClient(
     private fun readLoop() {
         var stream: InputStream? = null
         try {
-            // Try direct open first (/dev/ttyS1 is crw-rw-rw-)
+            // Self-bootstrap /dev/ttyS1 permissions & 921600 8N1 raw mode on freshly rooted consoles
+            initSerialPortViaSu()
+
+            // Try direct open first (/dev/ttyS1 is crw-rw-rw- after init)
             stream = openDirect() ?: openViaSu()
             if (stream == null) {
-                onStatus("Serial unavailable (stop Catch first?)")
+                onStatus("Serial unavailable (grant Magisk root?)")
                 LiveTelemetryBus.setServiceConnected(false)
                 running.set(false)
                 return
@@ -154,6 +157,8 @@ class RowerSerialClient(
 
             LiveTelemetryBus.setServiceConnected(true)
             onStatus("Serial LIVE (/dev/ttyS1)")
+            // Ensure a freshly booted controller starts streaming telemetry frames
+            sendCommand("Cs")
 
             val lineBuf = StringBuilder(128)
             val chunk = ByteArray(1024)
@@ -190,6 +195,20 @@ class RowerSerialClient(
             suProcess = null
             LiveTelemetryBus.setServiceConnected(false)
             running.set(false)
+        }
+    }
+
+    /**
+     * Configures /dev/ttyS1 (chmod 666 + 921600 8N1 raw) via Magisk su so RowDeck
+     * works out of the box on a freshly rooted console with no external boot scripts.
+     */
+    private fun initSerialPortViaSu() {
+        try {
+            val cmd = "chmod 666 $SERIAL_PATH 2>/dev/null; stty -F $SERIAL_PATH 921600 cs8 -cstopb -parenb raw -echo -crtscts 2>/dev/null"
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            proc.waitFor()
+        } catch (e: Exception) {
+            Log.w(TAG, "Serial port su init skipped: ${e.message}")
         }
     }
 

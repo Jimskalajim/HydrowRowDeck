@@ -156,6 +156,7 @@ class LauncherPrefs(context: Context) {
         private const val KEY_LAST_ACTIVE_MS = "last_active_ms"
 
         const val ROW_WORKOUTS = "workouts"
+        const val ROW_VIDEO_WORKOUTS = "video_workouts"
         const val ROW_GAMES = "games"
         const val ROW_APPS = "apps"
         const val ROW_SETTINGS = "settings"
