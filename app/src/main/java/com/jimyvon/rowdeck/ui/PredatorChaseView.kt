@@ -664,21 +664,34 @@ class PredatorChaseView @JvmOverloads constructor(
             }
         }
 
-        private fun fireHeldItem(enemyX: Float, enemyZ: Float) {
+        private fun currentShipZ(): Float {
+            val leadFrac = (leadMeters / 60f).coerceIn(0f, 1f)
+            return 1.45f - leadFrac * 9.45f
+        }
+
+        private fun currentEnemyZ(): Float =
+            2.75f + if (enemyStunSec > 0f) 0.45f else 0f
+
+        private fun fireHeldItem(shipX: Float, shipZ: Float, enemyX: Float, enemyZ: Float) {
             val item = heldItem
             if (item == PickupType.NONE) return
             heldItem = PickupType.NONE
             itemAutoFireTimer = 0f
             manualFireQueued = false
+            val launchZ = shipZ + 1.15f
+            val travelZ = max(1.5f, enemyZ - launchZ)
 
             when (item) {
                 PickupType.TRIPLE_LASER -> {
                     showBanner("🔫 REAR TRIPLE LASER FIRED!", false)
+                    val vz = 22.0f
+                    val flightT = travelZ / vz
                     for (k in -1..1) {
+                        val startX = shipX + k * 0.44f
                         spawnProjectile(
                             isEnemy = false, isMissile = false,
-                            x = k * 0.42f, y = 0.65f, z = -0.1f,
-                            vx = (enemyX - k * 0.42f) * 0.75f, vy = 0f, vz = 16.5f,
+                            x = startX, y = 0.68f, z = launchZ,
+                            vx = (enemyX - startX) / max(0.18f, flightT) + k * 1.1f, vy = 0f, vz = vz,
                             r = 0.18f, g = 1.0f, b = 0.78f
                         )
                     }
@@ -687,15 +700,15 @@ class PredatorChaseView @JvmOverloads constructor(
                     showBanner("🚀 HOMING ROCKET LOCKED ON!", false)
                     spawnProjectile(
                         isEnemy = false, isMissile = true,
-                        x = 0f, y = 0.62f, z = 0.0f,
-                        vx = 0f, vy = 0f, vz = 12.5f,
+                        x = shipX, y = 0.66f, z = launchZ,
+                        vx = 0f, vy = 0f, vz = 16.0f,
                         r = 1.0f, g = 0.42f, b = 0.12f
                     )
                 }
                 PickupType.EMP_BLAST -> {
                     empActive = true
-                    empZ = -0.4f
-                    empRadius = 0.6f
+                    empZ = launchZ
+                    empRadius = 0.7f
                     empLife = 1.0f
                     boostActive = max(boostActive, 3.8f)
                     enemyStunSec = max(enemyStunSec, 2.8f)
@@ -772,9 +785,10 @@ class PredatorChaseView @JvmOverloads constructor(
                 if (empLife <= 0f) empActive = false
             }
 
-            val leadFrac = (leadMeters / 60f).coerceIn(0f, 1f)
-            val enemyZ = 1.25f + leadFrac * 3.55f
-            val enemyX = sin(animTime * (if (surgeActive > 0f) 5.8f else 2.8f)) * (0.75f - leadFrac * 0.2f)
+            val shipX = sin(animTime * 1.6f) * 0.34f
+            val shipZ = currentShipZ()
+            val enemyZ = currentEnemyZ()
+            val enemyX = sin(animTime * (if (surgeActive > 0f) 5.8f else 2.8f)) * 0.65f
 
             // Update projectiles (player rear-fire weapons & enemy warning bolts)
             for (pr in projectiles) {
@@ -836,21 +850,21 @@ class PredatorChaseView @JvmOverloads constructor(
             worldDist += shipSpeed * dt
             runDistanceM += max(0f, mps) * dt
 
-            // Signature Rocket Exhaust sparks (matches VerticalRocketView!)
+            // Signature Rocket Exhaust sparks streaming back across the gap!
             if (w >= 110f || boostActive > 0f) {
                 val isBluePlasma = w >= 250f || boostActive > 0f
-                val spawnChance = if (isBluePlasma) 0.95f else 0.72f
+                val spawnChance = if (isBluePlasma) 0.95f else 0.75f
                 if (Random.nextFloat() < spawnChance) {
-                    val engineSide = if (Random.nextBoolean()) -0.26f else 0.26f
+                    val engineSide = if (Random.nextBoolean()) -0.28f else 0.28f
                     spawnParticle(
-                        x = engineSide + (Random.nextFloat() - 0.5f) * 0.14f,
-                        y = 0.62f + (Random.nextFloat() - 0.5f) * 0.10f,
-                        z = -0.05f,
+                        x = shipX + engineSide + (Random.nextFloat() - 0.5f) * 0.14f,
+                        y = 0.65f + (Random.nextFloat() - 0.5f) * 0.10f,
+                        z = shipZ + 1.25f,
                         vx = (Random.nextFloat() - 0.5f) * 0.9f,
                         vy = (Random.nextFloat() - 0.5f) * 0.7f,
-                        vz = 5.5f + Random.nextFloat() * 4.5f,
-                        life = 0.55f + Random.nextFloat() * 0.35f,
-                        size = if (isBluePlasma) 0.085f else 0.07f,
+                        vz = 6.5f + Random.nextFloat() * 5.0f,
+                        life = 0.65f + Random.nextFloat() * 0.40f,
+                        size = if (isBluePlasma) 0.09f else 0.075f,
                         r = if (isBluePlasma) 0.55f else 1.0f,
                         g = if (isBluePlasma) 0.90f else 0.82f,
                         b = if (isBluePlasma) 1.0f else 0.24f
@@ -898,7 +912,7 @@ class PredatorChaseView @JvmOverloads constructor(
             if (boostActive > 0f) boostActive = max(0f, boostActive - dt)
             if (ringActive) {
                 ringZ += (shipSpeed * 2.1f + 6.5f) * dt
-                if (abs(ringZ - (-1.2f)) < 1.5f && w >= ringTargetWatts) {
+                if (abs(ringZ - shipZ) < 1.8f && w >= ringTargetWatts) {
                     ringActive = false
                     boostActive = 4.5f
                     score += 150f
@@ -919,7 +933,7 @@ class PredatorChaseView @JvmOverloads constructor(
             // Mario Kart-style floating Item Cubes
             if (itemCubeActive) {
                 itemCubeZ += (shipSpeed * 1.85f + 5.5f) * dt
-                if (abs(itemCubeZ - (-1.2f)) < 1.85f && w >= 40f) {
+                if (abs(itemCubeZ - shipZ) < 2.1f && w >= 40f) {
                     itemCubeActive = false
                     val roll = Random.nextInt(4)
                     val picked = when (roll) {
@@ -938,7 +952,7 @@ class PredatorChaseView @JvmOverloads constructor(
                         score += 75f
                         showBanner("📦 PICKUP: ${picked.icon} ${picked.title}!", false)
                     }
-                    spawnExplosion(0f, 0.95f, -1.2f, 1.0f, 0.90f, 0.25f, 14)
+                    spawnExplosion(shipX, 0.95f, shipZ, 1.0f, 0.90f, 0.25f, 14)
                 }
                 if (itemCubeZ > 8f) itemCubeActive = false
             } else if (heldItem == PickupType.NONE) {
@@ -956,7 +970,7 @@ class PredatorChaseView @JvmOverloads constructor(
                 itemAutoFireTimer -= dt
                 val strongPullFire = itemAutoFireTimer < 1.05f && w >= difficulty.baseWatts * 1.12f
                 if (manualFireQueued || strongPullFire || itemAutoFireTimer <= 0f) {
-                    fireHeldItem(enemyX, enemyZ)
+                    fireHeldItem(shipX, shipZ, enemyX, enemyZ)
                 }
             } else {
                 manualFireQueued = false
@@ -983,7 +997,7 @@ class PredatorChaseView @JvmOverloads constructor(
                     leadMeters = 24f
                     surgeActive = 0f
                     enemyStunSec = 2.5f
-                    spawnExplosion(0f, 0.7f, 0.5f, 0.25f, 0.90f, 1.0f, 20)
+                    spawnExplosion(shipX, 0.7f, shipZ + 0.5f, 0.25f, 0.90f, 1.0f, 20)
                     showBanner("🛡 DEFLECTOR SHIELD BLASTED ATTACKERS BACK!", false)
                 } else {
                     caught = true
@@ -1030,11 +1044,11 @@ class PredatorChaseView @JvmOverloads constructor(
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glUseProgram(meshProg)
 
-            val fov = if (isBluePlasma) 64f else 55f
-            Matrix.perspectiveM(projMat, 0, fov, aspect, 0.2f, 105f)
+            val fov = if (isBluePlasma) 63f else 54f
+            Matrix.perspectiveM(projMat, 0, fov, aspect, 0.2f, 110f)
             val thrustShake = if (watts >= 150f || surgeActive > 0f) sin(animTime * 38f) * 0.045f else 0f
-            val camSway = sin(animTime * 1.15f) * 0.22f
-            Matrix.setLookAtM(viewMat, 0, 0.55f + camSway + thrustShake, 2.35f + thrustShake * 0.4f, 6.2f, 0f, 0.65f, -14f, 0f, 1f, 0f)
+            val camSway = sin(animTime * 1.15f) * 0.20f
+            Matrix.setLookAtM(viewMat, 0, 0.35f + camSway + thrustShake, 2.85f + thrustShake * 0.4f, 6.6f, 0f, 0.65f, -9.5f, 0f, 1f, 0f)
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(meshProg, "uProj"), 1, false, projMat, 0)
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(meshProg, "uView"), 1, false, viewMat, 0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(meshProg, "uSurge"), surgeAmt)
@@ -1083,38 +1097,40 @@ class PredatorChaseView @JvmOverloads constructor(
             }
 
             // =================================================================
-            // Player's 3D Rocket Fighter + Signature Multi-Stage Rocket Exhaust
+            // Player's 3D Rocket Fighter — pulls AWAY forward as lead grows!
             // =================================================================
-            val shipX = sin(animTime * 1.6f) * 0.32f
+            val shipX = sin(animTime * 1.6f) * 0.34f
             val shipY = 0.68f + sin(animTime * 2.8f) * 0.08f
+            val shipZ = currentShipZ()
+            val shipScale = 1.12f
             val shipBank = -cos(animTime * 1.6f) * 10.5f
             val shipPitch = (watts / 240f).coerceIn(0f, 1f) * 4.5f
 
             // Main sculpted aerospace white/silver fuselage
-            drawMesh(mFighterHull, trs(shipX, shipY, -1.25f, shipPitch, 0f, shipBank, 1.0f, 1.0f, 1.0f), 0.95f, 0.97f, 1.0f, 0.04f, 0.05f, 0.07f, matType = 2f)
+            drawMesh(mFighterHull, trs(shipX, shipY, shipZ, shipPitch, 0f, shipBank, shipScale, shipScale, shipScale), 0.95f, 0.97f, 1.0f, 0.04f, 0.05f, 0.07f, matType = 2f)
             // Coral-orange racing nose stripe
-            drawMesh(mBox, trs(shipX, shipY + 0.16f, -2.05f, shipPitch + 3f, 0f, shipBank, 0.07f, 0.03f, 0.58f), 0.98f, 0.42f, 0.16f, 0.15f, 0.05f, 0.02f, matType = 2f)
+            drawMesh(mBox, trs(shipX, shipY + 0.16f * shipScale, shipZ - 0.80f * shipScale, shipPitch + 3f, 0f, shipBank, 0.07f * shipScale, 0.03f * shipScale, 0.58f * shipScale), 0.98f, 0.42f, 0.16f, 0.15f, 0.05f, 0.02f, matType = 2f)
             // Glossy tinted glass cockpit canopy
-            drawMesh(mSphere, trs(shipX, shipY + 0.20f, -1.35f, shipPitch, 0f, shipBank, 0.22f, 0.15f, 0.55f), 0.08f, 0.34f, 0.56f, 0.06f, 0.26f, 0.42f, matType = 2f)
+            drawMesh(mSphere, trs(shipX, shipY + 0.20f * shipScale, shipZ - 0.10f * shipScale, shipPitch, 0f, shipBank, 0.22f * shipScale, 0.15f * shipScale, 0.55f * shipScale), 0.08f, 0.34f, 0.56f, 0.06f, 0.26f, 0.42f, matType = 2f)
             // Swept delta wings (left & right)
-            drawMesh(mSweptWing, trs(shipX, shipY - 0.02f, -1.10f, shipPitch, 0f, shipBank, 1.0f, 1.0f, 1.0f), 0.90f, 0.94f, 0.98f, 0.03f, 0.04f, 0.06f, matType = 2f)
-            drawMesh(mSweptWing, trs(shipX, shipY - 0.02f, -1.10f, shipPitch, 0f, shipBank, -1.0f, 1.0f, 1.0f), 0.90f, 0.94f, 0.98f, 0.03f, 0.04f, 0.06f, matType = 2f)
+            drawMesh(mSweptWing, trs(shipX, shipY - 0.02f * shipScale, shipZ + 0.15f * shipScale, shipPitch, 0f, shipBank, shipScale, shipScale, shipScale), 0.90f, 0.94f, 0.98f, 0.03f, 0.04f, 0.06f, matType = 2f)
+            drawMesh(mSweptWing, trs(shipX, shipY - 0.02f * shipScale, shipZ + 0.15f * shipScale, shipPitch, 0f, shipBank, -shipScale, shipScale, shipScale), 0.90f, 0.94f, 0.98f, 0.03f, 0.04f, 0.06f, matType = 2f)
             // Glowing cyan wingtip beacons
-            drawMesh(mSphere, trs(shipX - 1.55f, shipY - 0.02f, -0.58f, 0f, 0f, 0f, 0.07f, 0.07f, 0.18f), 0.22f, 0.95f, 1.0f, 0.25f, 0.85f, 1.0f, matType = 2f)
-            drawMesh(mSphere, trs(shipX + 1.55f, shipY - 0.02f, -0.58f, 0f, 0f, 0f, 0.07f, 0.07f, 0.18f), 0.22f, 0.95f, 1.0f, 0.25f, 0.85f, 1.0f, matType = 2f)
+            drawMesh(mSphere, trs(shipX - 1.55f * shipScale, shipY - 0.02f * shipScale, shipZ + 0.67f * shipScale, 0f, 0f, 0f, 0.075f * shipScale, 0.075f * shipScale, 0.18f * shipScale), 0.22f, 0.95f, 1.0f, 0.25f, 0.85f, 1.0f, matType = 2f)
+            drawMesh(mSphere, trs(shipX + 1.55f * shipScale, shipY - 0.02f * shipScale, shipZ + 0.67f * shipScale, 0f, 0f, 0f, 0.075f * shipScale, 0.075f * shipScale, 0.18f * shipScale), 0.22f, 0.95f, 1.0f, 0.25f, 0.85f, 1.0f, matType = 2f)
             // Twin angled vertical tail stabilizers
-            drawMesh(mBox, trs(shipX - 0.36f, shipY + 0.28f, -0.45f, -14f, 0f, shipBank + 18f, 0.035f, 0.28f, 0.34f), 0.98f, 0.42f, 0.16f, 0.12f, 0.04f, 0.02f, matType = 2f)
-            drawMesh(mBox, trs(shipX + 0.36f, shipY + 0.28f, -0.45f, -14f, 0f, shipBank - 18f, 0.035f, 0.28f, 0.34f), 0.98f, 0.42f, 0.16f, 0.12f, 0.04f, 0.02f, matType = 2f)
+            drawMesh(mBox, trs(shipX - 0.36f * shipScale, shipY + 0.28f * shipScale, shipZ + 0.80f * shipScale, -14f, 0f, shipBank + 18f, 0.035f * shipScale, 0.28f * shipScale, 0.34f * shipScale), 0.98f, 0.42f, 0.16f, 0.12f, 0.04f, 0.02f, matType = 2f)
+            drawMesh(mBox, trs(shipX + 0.36f * shipScale, shipY + 0.28f * shipScale, shipZ + 0.80f * shipScale, -14f, 0f, shipBank - 18f, 0.035f * shipScale, 0.28f * shipScale, 0.34f * shipScale), 0.98f, 0.42f, 0.16f, 0.12f, 0.04f, 0.02f, matType = 2f)
             // Twin gunmetal rear thruster bells
-            drawMesh(mCylinder, trs(shipX - 0.24f, shipY - 0.02f, -0.14f, 90f, 0f, 0f, 0.15f, 0.28f, 0.15f), 0.20f, 0.24f, 0.30f, matType = 2f)
-            drawMesh(mCylinder, trs(shipX + 0.24f, shipY - 0.02f, -0.14f, 90f, 0f, 0f, 0.15f, 0.28f, 0.15f), 0.20f, 0.24f, 0.30f, matType = 2f)
+            drawMesh(mCylinder, trs(shipX - 0.24f * shipScale, shipY - 0.02f * shipScale, shipZ + 1.11f * shipScale, 90f, 0f, 0f, 0.15f * shipScale, 0.28f * shipScale, 0.15f * shipScale), 0.20f, 0.24f, 0.30f, matType = 2f)
+            drawMesh(mCylinder, trs(shipX + 0.24f * shipScale, shipY - 0.02f * shipScale, shipZ + 1.11f * shipScale, 90f, 0f, 0f, 0.15f * shipScale, 0.28f * shipScale, 0.15f * shipScale), 0.20f, 0.24f, 0.30f, matType = 2f)
 
             // SIGNATURE MULTI-STAGE ROCKET EXHAUST (driven by live watts!)
             val effExhaustW = if (running) max(30f, watts) else 45f
             val flicker = 0.86f + 0.24f * sin(animTime * 28f)
-            val powerFactor = (effExhaustW / 180f).toDouble().pow(1.35).toFloat().coerceIn(0.20f, 2.25f)
-            val flameLen = (0.55f + powerFactor * 1.35f + if (boostActive > 0f) 0.85f else 0f) * flicker
-            val flameRad = 0.14f + (effExhaustW / 260f).coerceIn(0f, 1f) * 0.08f
+            val powerFactor = (effExhaustW / 180f).toDouble().pow(1.35).toFloat().coerceIn(0.20f, 2.35f)
+            val flameLen = (0.65f + powerFactor * 1.55f + if (boostActive > 0f) 0.95f else 0f) * flicker * shipScale
+            val flameRad = (0.15f + (effExhaustW / 260f).coerceIn(0f, 1f) * 0.09f) * shipScale
 
             val outerR: Float; val outerG: Float; val outerB: Float
             val innerR: Float; val innerG: Float; val innerB: Float
@@ -1136,16 +1152,16 @@ class PredatorChaseView @JvmOverloads constructor(
                     innerR = 0.99f; innerG = 0.90f; innerB = 0.54f
                 }
             }
-            for (engX in floatArrayOf(-0.24f, 0.24f)) {
+            for (engX in floatArrayOf(-0.24f * shipScale, 0.24f * shipScale)) {
                 // Outer glowing exhaust plume
-                drawMesh(mFlameCone, trs(shipX + engX, shipY - 0.02f, -0.02f, 0f, 0f, 0f, flameRad, flameRad, flameLen), outerR, outerG, outerB, outerR * 0.95f, outerG * 0.95f, outerB * 0.95f, alpha = 0.82f)
+                drawMesh(mFlameCone, trs(shipX + engX, shipY - 0.02f * shipScale, shipZ + 1.23f * shipScale, 0f, 0f, 0f, flameRad, flameRad, flameLen), outerR, outerG, outerB, outerR * 0.95f, outerG * 0.95f, outerB * 0.95f, alpha = 0.84f)
                 // White-hot inner core
-                drawMesh(mFlameCone, trs(shipX + engX, shipY - 0.02f, -0.02f, 0f, 0f, 0f, flameRad * 0.52f, flameRad * 0.52f, flameLen * 0.58f), innerR, innerG, innerB, innerR, innerG, innerB, alpha = 0.95f)
+                drawMesh(mFlameCone, trs(shipX + engX, shipY - 0.02f * shipScale, shipZ + 1.23f * shipScale, 0f, 0f, 0f, flameRad * 0.52f, flameRad * 0.52f, flameLen * 0.58f), innerR, innerG, innerB, innerR, innerG, innerB, alpha = 0.96f)
             }
 
             // Deflector Shield Bubble
             if (hasShield) {
-                drawMesh(mSphere, trs(shipX, shipY + 0.05f, -1.15f, 0f, animTime * 55f, 0f, 1.75f, 0.85f, 1.95f), 0.24f, 0.92f, 1.0f, 0.16f, 0.48f, 0.68f, alpha = 0.22f)
+                drawMesh(mSphere, trs(shipX, shipY + 0.05f, shipZ + 0.10f * shipScale, 0f, animTime * 55f, 0f, 1.85f * shipScale, 0.90f * shipScale, 2.05f * shipScale), 0.24f, 0.92f, 1.0f, 0.16f, 0.48f, 0.68f, alpha = 0.22f)
             }
 
             // Expanding EMP Shockwave Ring
@@ -1154,16 +1170,15 @@ class PredatorChaseView @JvmOverloads constructor(
             }
 
             // =================================================================
-            // Pursuing Crimson Interceptor Squadron (Lead + 2 Flanking Wingmen)
+            // Pursuing Crimson Interceptor Squadron — anchored at bottom of screen
             // =================================================================
-            val leadFrac = (leadMeters / 60f).coerceIn(0f, 1f)
-            val enemyZ = 1.25f + leadFrac * 3.55f
-            val enemyX = sin(animTime * (if (surgeActive > 0f) 5.8f else 2.8f)) * (0.75f - leadFrac * 0.2f)
+            val enemyZ = currentEnemyZ()
+            val enemyX = sin(animTime * (if (surgeActive > 0f) 5.8f else 2.8f)) * 0.65f
             val stunRoll = if (enemyStunSec > 0f) sin(animTime * 22f) * 55f else -enemyX * 18f
 
-            drawInterceptor(enemyX, 0.58f, enemyZ, stunRoll, 1.0f)
-            drawInterceptor(enemyX - 1.55f, 0.82f + sin(animTime * 3.1f) * 0.12f, enemyZ + 0.85f, stunRoll * 0.8f - 10f, 0.72f)
-            drawInterceptor(enemyX + 1.55f, 0.82f - sin(animTime * 3.1f) * 0.12f, enemyZ + 0.85f, stunRoll * 0.8f + 10f, 0.72f)
+            drawInterceptor(enemyX, 0.56f, enemyZ, stunRoll, 0.92f)
+            drawInterceptor(enemyX - 1.55f, 0.72f + sin(animTime * 3.1f) * 0.10f, enemyZ + 0.65f, stunRoll * 0.8f - 10f, 0.68f)
+            drawInterceptor(enemyX + 1.55f, 0.72f - sin(animTime * 3.1f) * 0.10f, enemyZ + 0.65f, stunRoll * 0.8f + 10f, 0.68f)
 
             // Active Laser Bolts & Homing Missiles
             for (pr in projectiles) {
