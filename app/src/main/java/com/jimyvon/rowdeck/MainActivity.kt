@@ -570,7 +570,7 @@ class MainActivity : AppCompatActivity() {
         waterBtn = pill("🌊 WATER", Color.parseColor("#1E293B"), Color.parseColor("#CBD5E1")) { selectViewMode(1) }
         appsRow.addView(waterBtn, wrapEnd(6))
 
-        chaseBtn = pill("🦈 CHASE", Color.parseColor("#1E293B"), Color.parseColor("#5EEAD4")) { selectViewMode(2) }
+        chaseBtn = pill("🛸 FIGHTER", Color.parseColor("#1E293B"), Color.parseColor("#FDBA74")) { selectViewMode(2) }
         appsRow.addView(chaseBtn, wrapEnd(14))
 
         val appsLabel = TextView(this).apply {
@@ -1462,8 +1462,8 @@ class MainActivity : AppCompatActivity() {
         rocketBtn.setTextColor(Color.parseColor(if (mode == 0) "#FFFFFF" else "#CBD5E1"))
         (waterBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 1) "#0284C7" else "#1E293B"))
         waterBtn.setTextColor(Color.parseColor(if (mode == 1) "#FFFFFF" else "#CBD5E1"))
-        (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 2) "#0F766E" else "#1E293B"))
-        chaseBtn.setTextColor(Color.parseColor(if (mode == 2) "#FFFFFF" else "#5EEAD4"))
+        (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 2) "#EA580C" else "#1E293B"))
+        chaseBtn.setTextColor(Color.parseColor(if (mode == 2) "#FFFFFF" else "#FDBA74"))
     }
 
     private fun toggleSim() {

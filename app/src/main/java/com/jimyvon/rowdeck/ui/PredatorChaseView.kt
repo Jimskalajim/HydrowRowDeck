@@ -24,15 +24,16 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * Native OpenGL ES 2.0 3D Coral Reef Predator Chase game.
- * Smooth-shaded sculpted 3D meshes (racing shell with riggers & oar blades,
- * articulated tiger/reef shark with dorsal/pectoral/forked tail fins,
- * palm islets, multi-tier coral reefs, V-wake foam ribbons, and procedural shaders).
+ * Native OpenGL ES 2.0 3D Rocket Fighter Chase game.
+ * Soar through a bright sunlit floating-island skyworld with your signature
+ * multi-stage wattage-reactive rocket exhaust, snatch Mario Kart-style floating
+ * item cubes, and blast pursuing crimson interceptor fighters behind you.
  */
 class PredatorChaseView @JvmOverloads constructor(
     context: Context,
@@ -40,21 +41,30 @@ class PredatorChaseView @JvmOverloads constructor(
 ) : FrameLayout(context, attrs) {
 
     enum class Difficulty(val label: String, val baseWatts: Float, val surgeBoost: Float) {
-        CRUISE("CRUISE", 85f, 32f),
-        HUNT("HUNT", 125f, 42f),
+        CRUISE("CRUISE", 85f, 30f),
+        HUNT("HUNT", 125f, 40f),
         APEX("APEX", 165f, 52f)
+    }
+
+    enum class PickupType(val icon: String, val title: String, val bgHex: String, val strokeHex: String) {
+        NONE("?", "ITEM SLOT", "#0F172A", "#475569"),
+        TRIPLE_LASER("🔫", "TRIPLE LASER", "#0F766E", "#2DD4BF"),
+        HOMING_MISSILE("🚀", "HOMING ROCKET", "#B91C1C", "#FCA5A5"),
+        EMP_BLAST("⚡", "EMP SHOCKWAVE", "#0369A1", "#38BDF8"),
+        SHIELD("🛡", "DEFLECTOR SHIELD", "#6D28D9", "#C4B5FD")
     }
 
     var onRequestDrag: ((Int) -> Unit)? = null
     var onDynamicDragToggled: ((Boolean) -> Unit)? = null
 
     private val glView: GLSurfaceView
-    private val renderer: CoralReefRenderer
+    private val renderer: RocketFighterRenderer
 
     private val scoreText: TextView
     private val subText: TextView
-    private lateinit var diffBtn: TextView
-    private lateinit var dragBtn: TextView
+    private val itemBtn: TextView
+    private val diffBtn: TextView
+    private val dragBtn: TextView
     private val bannerText: TextView
     private val gapPill: TextView
     private val gameOverBox: LinearLayout
@@ -72,9 +82,9 @@ class PredatorChaseView @JvmOverloads constructor(
     }
 
     init {
-        setBackgroundColor(Color.parseColor("#083B54"))
+        setBackgroundColor(Color.parseColor("#0B2A4A"))
 
-        renderer = CoralReefRenderer()
+        renderer = RocketFighterRenderer()
         glView = GLSurfaceView(context).apply {
             setEGLContextClientVersion(2)
             setEGLConfigChooser(8, 8, 8, 8, 16, 0)
@@ -93,7 +103,7 @@ class PredatorChaseView @JvmOverloads constructor(
             orientation = LinearLayout.VERTICAL
             setPadding(16, 8, 16, 8)
             background = GradientDrawable().apply {
-                setColor(Color.argb(175, 6, 36, 56))
+                setColor(Color.argb(185, 8, 24, 46))
                 cornerRadius = 14f
                 setStroke(2, Color.parseColor("#38BDF8"))
             }
@@ -105,7 +115,7 @@ class PredatorChaseView @JvmOverloads constructor(
             setTextColor(Color.WHITE)
         }
         subText = TextView(context).apply {
-            text = "BEST 0  •  WAVE 1  •  🛡 0%"
+            text = "BEST 0  •  WAVE 1  •  💥 0 HITS"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#FDE047"))
@@ -119,13 +129,24 @@ class PredatorChaseView @JvmOverloads constructor(
 
         topHud.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
 
+        // Mario Kart-style Item Slot button (also auto-fires hands-free on strong pull!)
+        itemBtn = hudPill("[ ? ]  ITEM SLOT", "#0F172A", "#475569") {
+            renderer.requestManualFire()
+        }
+        topHud.addView(itemBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = 10 })
+
+        var diffRef: TextView? = null
         diffBtn = hudPill("MODE: HUNT", "#C2410C", "#FDBA74") {
             val vals = Difficulty.values()
             difficulty = vals[(difficulty.ordinal + 1) % vals.size]
             renderer.difficulty = difficulty
-            diffBtn.text = "MODE: ${difficulty.label}"
+            diffRef?.text = "MODE: ${difficulty.label}"
             renderer.showBanner("DIFFICULTY: ${difficulty.label} (${difficulty.baseWatts.toInt()}W)", false)
         }
+        diffRef = diffBtn
         topHud.addView(diffBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -146,13 +167,13 @@ class PredatorChaseView @JvmOverloads constructor(
         addView(topHud, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         bannerText = TextView(context).apply {
-            text = "🪸 CORAL REEF CHASE — PULL HANDLE OR TAP SIM"
+            text = "🚀 ROCKET FIGHTER CHASE — PULL HANDLE OR TAP SIM"
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             setPadding(24, 9, 24, 9)
             background = GradientDrawable().apply {
-                setColor(Color.argb(205, 6, 36, 56))
+                setColor(Color.argb(210, 8, 24, 48))
                 cornerRadius = 99f
                 setStroke(2, Color.parseColor("#38BDF8"))
             }
@@ -164,13 +185,13 @@ class PredatorChaseView @JvmOverloads constructor(
         ).apply { topMargin = 84 })
 
         gapPill = TextView(context).apply {
-            text = "🦈 32.0 m LEAD   •   0 W"
+            text = "🛸 32.0 m LEAD   •   0 W"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#4ADE80"))
             setPadding(20, 7, 20, 7)
             background = GradientDrawable().apply {
-                setColor(Color.argb(185, 6, 36, 56))
+                setColor(Color.argb(190, 8, 24, 48))
                 cornerRadius = 99f
                 setStroke(2, Color.argb(120, 255, 255, 255))
             }
@@ -186,14 +207,14 @@ class PredatorChaseView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             setPadding(44, 28, 44, 28)
             background = GradientDrawable().apply {
-                setColor(Color.argb(238, 7, 35, 56))
+                setColor(Color.argb(240, 8, 20, 42))
                 cornerRadius = 22f
-                setStroke(3, Color.parseColor("#38BDF8"))
+                setStroke(3, Color.parseColor("#F97316"))
             }
             visibility = View.GONE
         }
         val goTitle = TextView(context).apply {
-            text = "🦈 CHOMPED!"
+            text = "💥 INTERCEPTED!"
             textSize = 34f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#FB7185"))
@@ -208,13 +229,13 @@ class PredatorChaseView @JvmOverloads constructor(
             setPadding(0, 8, 0, 4)
         }
         goSubText = TextView(context).apply {
-            text = "0 m • Peak 0 W"
+            text = "0 m • Peak 0 W • 0 Hits"
             textSize = 14f
             setTextColor(Color.parseColor("#CBD5E1"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 18)
         }
-        val retryBtn = hudPill("↻  PLAY AGAIN", "#0284C7", "#67E8F9") {
+        val retryBtn = hudPill("↻  FLY AGAIN", "#EA580C", "#FDBA74") {
             resetRun()
         }.apply {
             textSize = 16f
@@ -308,11 +329,29 @@ class PredatorChaseView @JvmOverloads constructor(
             prefs.edit().putInt(bestKey(profileName), sc).apply()
         }
         scoreText.text = "SCORE $sc"
-        val shieldStr = if (renderer.hasShield) "🛡 READY" else "🛡 ${renderer.shieldCharge.toInt()}%"
+        val shieldStr = if (renderer.hasShield) "🛡 ACTIVE" else "💥 ${renderer.hitsLanded} HITS"
         subText.text = "BEST ${renderer.bestScore}  •  WAVE ${renderer.wave}  •  $shieldStr"
 
+        // Update Mario Kart-style item slot pill
+        val item = renderer.heldItem
+        val itemBg = itemBtn.background as? GradientDrawable
+        if (item == PickupType.NONE) {
+            itemBtn.text = "[ ? ]  ITEM SLOT"
+            itemBg?.setColor(Color.parseColor("#0F172A"))
+            itemBg?.setStroke(2, Color.parseColor("#475569"))
+        } else {
+            itemBtn.text = "${item.icon} ${item.title}  •  FIRE!"
+            itemBg?.setColor(Color.parseColor(item.bgHex))
+            itemBg?.setStroke(2, Color.parseColor(item.strokeHex))
+        }
+
         val lead = renderer.leadMeters
-        gapPill.text = "🦈 %.1f m LEAD   •   %d W".format(lead, renderer.watts.toInt())
+        val exhaustTag = when {
+            renderer.watts >= 250f || renderer.boostActive > 0f -> "BLUE PLASMA"
+            renderer.watts >= 150f -> "AFTERBURNER"
+            else -> "${renderer.watts.toInt()} W"
+        }
+        gapPill.text = "🛸 %.1f m LEAD   •   %d W  •  %s".format(lead, renderer.watts.toInt(), exhaustTag)
         gapPill.setTextColor(
             when {
                 lead < 14f -> Color.parseColor("#FB7185")
@@ -329,12 +368,12 @@ class PredatorChaseView @JvmOverloads constructor(
                 bg?.setColor(Color.argb(225, 153, 27, 27))
                 bg?.setStroke(2, Color.parseColor("#FCA5A5"))
             } else {
-                bg?.setColor(Color.argb(205, 6, 36, 56))
+                bg?.setColor(Color.argb(210, 8, 28, 56))
                 bg?.setStroke(2, Color.parseColor("#38BDF8"))
             }
         } else if (!renderer.running && !renderer.caught) {
             bannerText.visibility = View.VISIBLE
-            bannerText.text = "🪸 CORAL REEF CHASE — PULL HANDLE OR TAP SIM"
+            bannerText.text = "🚀 ROCKET FIGHTER CHASE — PULL HANDLE OR TAP SIM"
         } else {
             bannerText.visibility = View.GONE
         }
@@ -342,7 +381,9 @@ class PredatorChaseView @JvmOverloads constructor(
         if (renderer.caught) {
             if (gameOverBox.visibility != View.VISIBLE) {
                 goStatsText.text = "SCORE $sc  •  BEST ${renderer.bestScore}  •  WAVE ${renderer.wave}"
-                goSubText.text = "%.0f m  •  Peak %d W".format(renderer.runDistanceM, renderer.peakWatts)
+                goSubText.text = "%.0f m  •  Peak %d W  •  %d Enemy Hits".format(
+                    renderer.runDistanceM, renderer.peakWatts, renderer.hitsLanded
+                )
                 gameOverBox.visibility = View.VISIBLE
             }
         } else if (gameOverBox.visibility == View.VISIBLE) {
@@ -359,12 +400,12 @@ class PredatorChaseView @JvmOverloads constructor(
         }
     }
 
-    private fun bestKey(name: String): String = "best_${name.lowercase()}"
+    private fun bestKey(name: String): String = "fighter_best_${name.lowercase()}"
 
     // =========================================================================
-    // High-Polish OpenGL ES 2.0 3D Coral Reef Engine
+    // OpenGL ES 2.0 3D Rocket Fighter Sky-Island Chase Engine
     // =========================================================================
-    private class CoralReefRenderer : GLSurfaceView.Renderer {
+    private class RocketFighterRenderer : GLSurfaceView.Renderer {
 
         @Volatile var watts = 0f
         @Volatile var spm = 0
@@ -380,115 +421,139 @@ class PredatorChaseView @JvmOverloads constructor(
         @Volatile var bestScore = 0
         @Volatile var wave = 1
         @Volatile var peakWatts = 0
+        @Volatile var hitsLanded = 0
         @Volatile var runDistanceM = 0f
-        @Volatile var shieldCharge = 0f
         @Volatile var hasShield = false
+        @Volatile var boostActive = 0f
+        @Volatile var heldItem = PickupType.NONE
         @Volatile var desiredDrag = DRAG_NORMAL
-        @Volatile var bannerMsg = "🪸 CORAL REEF CHASE — PULL TO ESCAPE!"
+        @Volatile var bannerMsg = "🚀 ROCKET FIGHTER CHASE — PULL TO LAUNCH!"
         @Volatile var bannerSec = 3f
         @Volatile var bannerDanger = false
+
+        @Volatile private var manualFireQueued = false
 
         private var widthPx = 1
         private var heightPx = 1
         private var lastFrameNs = 0L
         private var animTime = 0f
         private var worldDist = 0f
-        private var surgeCooldown = 18f
+        private var surgeCooldown = 17f
         private var surgeWarn = 0f
         private var surgeActive = 0f
-        private var boostActive = 0f
-        private var ringTimer = 6.5f
+        private var enemyStunSec = 0f
+        private var enemyHitFlash = 0f
+
+        // Boost Rings
+        private var ringTimer = 5.5f
         private var ringActive = false
-        private var ringZ = -48f
+        private var ringZ = -55f
         private var ringTargetWatts = 115f
+
+        // Mario Kart-style floating Item Cubes
+        private var itemTimer = 4.0f
+        private var itemCubeActive = false
+        private var itemCubeZ = -55f
+        private var itemCubeX = 0f
+        private var itemAutoFireTimer = 0f
+
+        // Expanding EMP Shockwave Ring
+        private var empActive = false
+        private var empZ = -0.5f
+        private var empRadius = 0.6f
+        private var empLife = 0f
+
+        // Enemy warning laser cooldown
+        private var enemyFireTimer = 2.5f
 
         private var bgProg = 0
         private var meshProg = 0
         private lateinit var quadBuf: FloatBuffer
 
-        // Smooth sculpted 3D meshes
+        // Sculpted 3D Meshes
         private lateinit var mSphere: Mesh
         private lateinit var mCylinder: Mesh
         private lateinit var mCone: Mesh
         private lateinit var mBox: Mesh
         private lateinit var mTorus: Mesh
-        private lateinit var mBoatHull: Mesh
-        private lateinit var mSharkBody: Mesh
-        private lateinit var mSharkDorsal: Mesh
-        private lateinit var mSharkTail: Mesh
-        private lateinit var mPalmFrond: Mesh
-        private lateinit var mWake: Mesh
+        private lateinit var mOctahedron: Mesh
+        private lateinit var mFighterHull: Mesh
+        private lateinit var mSweptWing: Mesh
+        private lateinit var mEnemyHull: Mesh
+        private lateinit var mEnemyWing: Mesh
+        private lateinit var mFlameCone: Mesh
 
         private val projMat = FloatArray(16)
         private val viewMat = FloatArray(16)
         private val modelMat = FloatArray(16)
 
-        private data class CoralCluster(
-            var x: Float, var z: Float, val scale: Float,
-            val r: Float, val g: Float, val b: Float,
-            val r2: Float, val g2: Float, val b2: Float,
-            val kind: Int, val rot: Float
+        private data class SkyIsland(
+            var x: Float, var y: Float, var z: Float,
+            val scale: Float, val rot: Float,
+            val crystalR: Float, val crystalG: Float, val crystalB: Float
         )
-        private data class PalmIslet(var x: Float, var z: Float, val scale: Float, val rot: Float)
-        private data class ReefFish(var x: Float, var y: Float, var z: Float, val speed: Float, val r: Float, val g: Float, val b: Float)
-        private data class Particle(var x: Float, var y: Float, var z: Float, var vx: Float, var vy: Float, var vz: Float, var life: Float)
+        private data class SkyRock(
+            var x: Float, var y: Float, var z: Float,
+            val scale: Float, val rotSpeed: Float,
+            val r: Float, val g: Float, val b: Float
+        )
+        private data class Projectile(
+            var active: Boolean = false,
+            var isEnemy: Boolean = false,
+            var isMissile: Boolean = false,
+            var x: Float = 0f, var y: Float = 0f, var z: Float = 0f,
+            var vx: Float = 0f, var vy: Float = 0f, var vz: Float = 0f,
+            var r: Float = 0.2f, var g: Float = 1.0f, var b: Float = 0.9f
+        )
+        private data class Particle(
+            var x: Float = 0f, var y: Float = -20f, var z: Float = 0f,
+            var vx: Float = 0f, var vy: Float = 0f, var vz: Float = 0f,
+            var life: Float = 0f, var size: Float = 0.08f,
+            var r: Float = 1f, var g: Float = 0.8f, var b: Float = 0.2f
+        )
 
-        private val corals = mutableListOf<CoralCluster>()
-        private val islets = mutableListOf<PalmIslet>()
-        private val fishes = mutableListOf<ReefFish>()
-        private val particles = Array(44) { Particle(0f, -5f, 0f, 0f, 0f, 0f, 0f) }
+        private val islands = mutableListOf<SkyIsland>()
+        private val skyRocks = mutableListOf<SkyRock>()
+        private val projectiles = Array(18) { Projectile() }
+        private val particles = Array(72) { Particle() }
         private var pCursor = 0
 
         init {
-            val palette = arrayOf(
-                floatArrayOf(1.00f, 0.34f, 0.52f), // Hot Reef Pink
-                floatArrayOf(1.00f, 0.54f, 0.18f), // Tangerine Staghorn
-                floatArrayOf(0.70f, 0.32f, 0.96f), // Reef Orchid
-                floatArrayOf(0.14f, 0.86f, 0.74f), // Seafoam Aqua
-                floatArrayOf(0.99f, 0.80f, 0.22f), // Sunburst Gold
-                floatArrayOf(0.96f, 0.30f, 0.36f)  // Crimson Coral
+            val crystalColors = arrayOf(
+                floatArrayOf(0.14f, 0.92f, 0.98f), // Sky Cyan
+                floatArrayOf(0.20f, 0.96f, 0.68f), // Mint Emerald
+                floatArrayOf(0.98f, 0.78f, 0.20f), // Solar Gold
+                floatArrayOf(0.82f, 0.42f, 1.00f)  // Aether Violet
             )
-            val rng = Random(77)
-            for (i in 0 until 44) {
+            val rng = Random(42)
+            for (i in 0 until 14) {
                 val side = if (i % 2 == 0) -1f else 1f
-                val c1 = palette[i % palette.size]
-                val c2 = palette[(i + 2) % palette.size]
-                corals.add(
-                    CoralCluster(
-                        x = side * (4.3f + rng.nextFloat() * 8.5f),
-                        z = -rng.nextFloat() * 62f,
-                        scale = 0.85f + rng.nextFloat() * 1.45f,
-                        r = c1[0], g = c1[1], b = c1[2],
-                        r2 = c2[0], g2 = c2[1], b2 = c2[2],
-                        kind = i % 3,
-                        rot = rng.nextFloat() * 360f
+                val cc = crystalColors[i % crystalColors.size]
+                islands.add(
+                    SkyIsland(
+                        x = side * (6.8f + rng.nextFloat() * 10.5f),
+                        y = -1.6f + rng.nextFloat() * 4.4f,
+                        z = -6f - i * 6.2f,
+                        scale = 0.85f + rng.nextFloat() * 1.15f,
+                        rot = rng.nextFloat() * 360f,
+                        crystalR = cc[0], crystalG = cc[1], crystalB = cc[2]
                     )
                 )
             }
-            for (i in 0 until 8) {
+            for (i in 0 until 28) {
                 val side = if (i % 2 == 0) -1f else 1f
-                islets.add(
-                    PalmIslet(
-                        x = side * (11.5f + rng.nextFloat() * 6.5f),
-                        z = -8f - i * 8.5f,
-                        scale = 0.9f + rng.nextFloat() * 0.55f,
-                        rot = rng.nextFloat() * 360f
-                    )
-                )
-            }
-            for (i in 0 until 18) {
-                val col = when (i % 3) {
-                    0 -> floatArrayOf(1.0f, 0.86f, 0.10f) // Yellow Tang
-                    1 -> floatArrayOf(1.0f, 0.45f, 0.12f) // Clownfish Orange
-                    else -> floatArrayOf(0.18f, 0.72f, 1.0f) // Blue Tang
-                }
-                fishes.add(
-                    ReefFish(
-                        x = (rng.nextFloat() - 0.5f) * 10f,
-                        y = -0.14f - rng.nextFloat() * 0.15f,
-                        z = -rng.nextFloat() * 46f,
-                        speed = 2.2f + rng.nextFloat() * 3.0f,
-                        r = col[0], g = col[1], b = col[2]
+                val cc = crystalColors[(i + 1) % crystalColors.size]
+                val isCrystal = i % 3 == 0
+                skyRocks.add(
+                    SkyRock(
+                        x = side * (4.4f + rng.nextFloat() * 11.5f),
+                        y = -1.2f + rng.nextFloat() * 5.2f,
+                        z = -rng.nextFloat() * 78f,
+                        scale = 0.28f + rng.nextFloat() * 0.55f,
+                        rotSpeed = 25f + rng.nextFloat() * 65f,
+                        r = if (isCrystal) cc[0] else 0.54f,
+                        g = if (isCrystal) cc[1] else 0.58f,
+                        b = if (isCrystal) cc[2] else 0.66f
                     )
                 )
             }
@@ -497,7 +562,11 @@ class PredatorChaseView @JvmOverloads constructor(
         fun showBanner(msg: String, danger: Boolean) {
             bannerMsg = msg
             bannerDanger = danger
-            bannerSec = 2.8f
+            bannerSec = 2.6f
+        }
+
+        fun requestManualFire() {
+            manualFireQueued = true
         }
 
         fun resetRun() {
@@ -507,22 +576,33 @@ class PredatorChaseView @JvmOverloads constructor(
             score = 0f
             wave = 1
             peakWatts = 0
+            hitsLanded = 0
             runDistanceM = 0f
-            surgeCooldown = 18f
+            surgeCooldown = 17f
             surgeWarn = 0f
             surgeActive = 0f
+            enemyStunSec = 0f
+            enemyHitFlash = 0f
             boostActive = 0f
-            ringTimer = 6.5f
+            ringTimer = 5.5f
             ringActive = false
-            ringZ = -48f
-            shieldCharge = 0f
+            ringZ = -55f
+            itemTimer = 3.5f
+            itemCubeActive = false
+            itemCubeZ = -55f
+            heldItem = PickupType.NONE
+            itemAutoFireTimer = 0f
+            manualFireQueued = false
+            empActive = false
+            empLife = 0f
             hasShield = false
             desiredDrag = DRAG_NORMAL
-            showBanner("🪸 CORAL REEF CHASE — PULL TO ESCAPE!", false)
+            for (pr in projectiles) pr.active = false
+            showBanner("🚀 ROCKET FIGHTER CHASE — PULL TO LAUNCH!", false)
         }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-            GLES20.glClearColor(0.03f, 0.25f, 0.36f, 1f)
+            GLES20.glClearColor(0.05f, 0.26f, 0.48f, 1f)
             bgProg = createProgram(BG_VS, BG_FS)
             meshProg = createProgram(MESH_VS, MESH_FS)
             quadBuf = toFloatBuffer(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
@@ -530,13 +610,13 @@ class PredatorChaseView @JvmOverloads constructor(
             mCylinder = buildSmoothCylinder(12)
             mCone = buildSmoothCone(12)
             mBox = buildBox()
-            mTorus = buildSmoothTorus(1.85f, 0.17f, 28, 12)
-            mBoatHull = buildSculptedBoatHull()
-            mSharkBody = buildSculptedSharkBody()
-            mSharkDorsal = buildSculptedFin(1.35f, 0.55f, 0.11f)
-            mSharkTail = buildForkedTail()
-            mPalmFrond = buildPalmFrond()
-            mWake = buildWakeRibbon()
+            mTorus = buildSmoothTorus(1.85f, 0.16f, 28, 12)
+            mOctahedron = buildOctahedron()
+            mFighterHull = buildFighterHull()
+            mSweptWing = buildSweptWing()
+            mEnemyHull = buildEnemyHull()
+            mEnemyWing = buildEnemyWing()
+            mFlameCone = buildFlameCone(14)
             lastFrameNs = System.nanoTime()
         }
 
@@ -554,115 +634,341 @@ class PredatorChaseView @JvmOverloads constructor(
             renderScene()
         }
 
+        private fun spawnParticle(
+            x: Float, y: Float, z: Float,
+            vx: Float, vy: Float, vz: Float,
+            life: Float, size: Float,
+            r: Float, g: Float, b: Float
+        ) {
+            val p = particles[pCursor++ % particles.size]
+            p.x = x; p.y = y; p.z = z
+            p.vx = vx; p.vy = vy; p.vz = vz
+            p.life = life; p.size = size
+            p.r = r; p.g = g; p.b = b
+        }
+
+        private fun spawnExplosion(cx: Float, cy: Float, cz: Float, r: Float, g: Float, b: Float, count: Int) {
+            for (i in 0 until count) {
+                val a1 = Random.nextFloat() * 6.283f
+                val a2 = (Random.nextFloat() - 0.5f) * 3.14f
+                val spd = 2.2f + Random.nextFloat() * 4.8f
+                spawnParticle(
+                    cx, cy, cz,
+                    cos(a1) * cos(a2) * spd,
+                    sin(a2) * spd,
+                    sin(a1) * cos(a2) * spd,
+                    life = 0.75f + Random.nextFloat() * 0.45f,
+                    size = 0.12f + Random.nextFloat() * 0.14f,
+                    r = r, g = g, b = b
+                )
+            }
+        }
+
+        private fun fireHeldItem(enemyX: Float, enemyZ: Float) {
+            val item = heldItem
+            if (item == PickupType.NONE) return
+            heldItem = PickupType.NONE
+            itemAutoFireTimer = 0f
+            manualFireQueued = false
+
+            when (item) {
+                PickupType.TRIPLE_LASER -> {
+                    showBanner("🔫 REAR TRIPLE LASER FIRED!", false)
+                    for (k in -1..1) {
+                        spawnProjectile(
+                            isEnemy = false, isMissile = false,
+                            x = k * 0.42f, y = 0.65f, z = -0.1f,
+                            vx = (enemyX - k * 0.42f) * 0.75f, vy = 0f, vz = 16.5f,
+                            r = 0.18f, g = 1.0f, b = 0.78f
+                        )
+                    }
+                }
+                PickupType.HOMING_MISSILE -> {
+                    showBanner("🚀 HOMING ROCKET LOCKED ON!", false)
+                    spawnProjectile(
+                        isEnemy = false, isMissile = true,
+                        x = 0f, y = 0.62f, z = 0.0f,
+                        vx = 0f, vy = 0f, vz = 12.5f,
+                        r = 1.0f, g = 0.42f, b = 0.12f
+                    )
+                }
+                PickupType.EMP_BLAST -> {
+                    empActive = true
+                    empZ = -0.4f
+                    empRadius = 0.6f
+                    empLife = 1.0f
+                    boostActive = max(boostActive, 3.8f)
+                    enemyStunSec = max(enemyStunSec, 2.8f)
+                    enemyHitFlash = 1.0f
+                    surgeActive = 0f
+                    leadMeters = min(60f, leadMeters + 10f)
+                    score += 250f
+                    hitsLanded++
+                    spawnExplosion(enemyX, 0.55f, enemyZ, 0.25f, 0.92f, 1.0f, 18)
+                    showBanner("⚡ EMP SHOCKWAVE! SQUAD ZAPPED +250", false)
+                }
+                PickupType.SHIELD -> {
+                    hasShield = true
+                    showBanner("🛡 DEFLECTOR SHIELD ONLINE!", false)
+                }
+                PickupType.NONE -> {}
+            }
+        }
+
+        private fun spawnProjectile(
+            isEnemy: Boolean, isMissile: Boolean,
+            x: Float, y: Float, z: Float,
+            vx: Float, vy: Float, vz: Float,
+            r: Float, g: Float, b: Float
+        ) {
+            val slot = projectiles.firstOrNull { !it.active } ?: projectiles[0]
+            slot.active = true
+            slot.isEnemy = isEnemy
+            slot.isMissile = isMissile
+            slot.x = x; slot.y = y; slot.z = z
+            slot.vx = vx; slot.vy = vy; slot.vz = vz
+            slot.r = r; slot.g = g; slot.b = b
+        }
+
         private fun stepGame(dt: Float) {
             animTime += dt
             if (bannerSec > 0f) bannerSec = max(0f, bannerSec - dt)
+            if (enemyStunSec > 0f) enemyStunSec = max(0f, enemyStunSec - dt)
+            if (enemyHitFlash > 0f) enemyHitFlash = max(0f, enemyHitFlash - dt * 2.8f)
 
-            val scrollStep = (if (running) max(5.5f, mps * 3.8f + if (boostActive > 0f) 7f else 0f) else 3.0f) * dt
-            for (c in corals) {
-                c.z += scrollStep
-                if (c.z > 9f) {
-                    c.z = -58f - Random.nextFloat() * 10f
-                    val side = if (c.x < 0f) -1f else 1f
-                    c.x = side * (4.3f + Random.nextFloat() * 8.5f)
+            val scrollStep = (if (running) max(7.5f, mps * 4.8f + if (boostActive > 0f) 10f else 0f) else 4.0f) * dt
+            for (isl in islands) {
+                isl.z += scrollStep * 0.92f
+                if (isl.z > 12f) {
+                    isl.z = -74f - Random.nextFloat() * 14f
+                    val side = if (isl.x < 0f) -1f else 1f
+                    isl.x = side * (6.8f + Random.nextFloat() * 10.5f)
+                    isl.y = -1.6f + Random.nextFloat() * 4.4f
                 }
             }
-            for (isl in islets) {
-                isl.z += scrollStep * 0.85f
-                if (isl.z > 10f) {
-                    isl.z = -62f - Random.nextFloat() * 12f
+            for (rk in skyRocks) {
+                rk.z += scrollStep * 1.15f
+                if (rk.z > 10f) {
+                    rk.z = -72f - Random.nextFloat() * 12f
+                    val side = if (rk.x < 0f) -1f else 1f
+                    rk.x = side * (4.4f + Random.nextFloat() * 11.5f)
+                    rk.y = -1.2f + Random.nextFloat() * 5.2f
                 }
             }
-            for (f in fishes) {
-                f.z += scrollStep * 0.75f + f.speed * dt
-                f.x += sin(animTime * 2.5f + f.z) * dt * 0.8f
-                if (f.z > 7f) {
-                    f.z = -46f - Random.nextFloat() * 8f
-                    f.x = (Random.nextFloat() - 0.5f) * 10f
-                }
-            }
+
+            // Update particles
             for (p in particles) {
                 if (p.life > 0f) {
                     p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt
-                    p.vy -= 5.2f * dt
-                    p.life -= dt * 1.7f
+                    p.life -= dt * 1.5f
+                }
+            }
+
+            // Update EMP shockwave ring
+            if (empActive) {
+                empZ += 16f * dt
+                empRadius += 9.5f * dt
+                empLife -= dt * 1.4f
+                if (empLife <= 0f) empActive = false
+            }
+
+            val leadFrac = (leadMeters / 60f).coerceIn(0f, 1f)
+            val enemyZ = 1.25f + leadFrac * 3.55f
+            val enemyX = sin(animTime * (if (surgeActive > 0f) 5.8f else 2.8f)) * (0.75f - leadFrac * 0.2f)
+
+            // Update projectiles (player rear-fire weapons & enemy warning bolts)
+            for (pr in projectiles) {
+                if (!pr.active) continue
+                if (!pr.isEnemy && pr.isMissile) {
+                    // Homing Red-Shell missile steers right into the lead interceptor!
+                    pr.vx += (enemyX - pr.x) * 14f * dt
+                    pr.vy += (0.58f - pr.y) * 12f * dt
+                    spawnParticle(pr.x, pr.y, pr.z - 0.2f, (Random.nextFloat() - 0.5f) * 0.6f, (Random.nextFloat() - 0.5f) * 0.6f, -2.5f, 0.45f, 0.08f, 1.0f, 0.72f, 0.22f)
+                }
+                pr.x += pr.vx * dt
+                pr.y += pr.vy * dt
+                pr.z += pr.vz * dt
+
+                if (!pr.isEnemy) {
+                    // Check impact on pursuing interceptor squadron
+                    if (abs(pr.z - enemyZ) < 1.35f && abs(pr.x - enemyX) < 1.85f) {
+                        pr.active = false
+                        hitsLanded++
+                        enemyHitFlash = 1.0f
+                        if (pr.isMissile) {
+                            enemyStunSec = max(enemyStunSec, 3.2f)
+                            surgeActive = 0f
+                            leadMeters = min(60f, leadMeters + 14f)
+                            score += 350f
+                            spawnExplosion(enemyX, 0.58f, enemyZ, 1.0f, 0.52f, 0.12f, 22)
+                            showBanner("💥 DIRECT ROCKET HIT! +14m LEAD  +350", false)
+                        } else {
+                            enemyStunSec = max(enemyStunSec, 1.4f)
+                            surgeActive = max(0f, surgeActive - 3.5f)
+                            leadMeters = min(60f, leadMeters + 3.2f)
+                            score += 90f
+                            spawnExplosion(pr.x, pr.y, pr.z, 0.22f, 1.0f, 0.80f, 10)
+                        }
+                    } else if (pr.z > 12f) {
+                        pr.active = false
+                    }
+                } else {
+                    if (pr.z < -28f) pr.active = false
                 }
             }
 
             if (caught) {
-                worldDist += dt * 1.4f
+                worldDist += dt * 1.6f
                 return
             }
             if (!running) {
-                worldDist += dt * 2.2f
+                worldDist += dt * 2.8f
                 if (watts >= 15f || isRacing) {
                     running = true
-                    showBanner("🦈 OUTRUN THE REEF SHARK!", false)
+                    showBanner("🚀 OUTRUN THE INTERCEPTORS & GRAB ITEM CUBES!", false)
                 }
                 return
             }
 
             val w = watts
             if (w > peakWatts) peakWatts = w.toInt()
-            val boatSpeed = max(2.2f, mps * 2.4f + if (boostActive > 0f) 4.5f else 0f)
-            worldDist += boatSpeed * dt
+            val shipSpeed = max(2.8f, mps * 2.7f + if (boostActive > 0f) 5.5f else 0f)
+            worldDist += shipSpeed * dt
             runDistanceM += max(0f, mps) * dt
 
+            // Signature Rocket Exhaust sparks (matches VerticalRocketView!)
+            if (w >= 110f || boostActive > 0f) {
+                val isBluePlasma = w >= 250f || boostActive > 0f
+                val spawnChance = if (isBluePlasma) 0.95f else 0.72f
+                if (Random.nextFloat() < spawnChance) {
+                    val engineSide = if (Random.nextBoolean()) -0.26f else 0.26f
+                    spawnParticle(
+                        x = engineSide + (Random.nextFloat() - 0.5f) * 0.14f,
+                        y = 0.62f + (Random.nextFloat() - 0.5f) * 0.10f,
+                        z = -0.05f,
+                        vx = (Random.nextFloat() - 0.5f) * 0.9f,
+                        vy = (Random.nextFloat() - 0.5f) * 0.7f,
+                        vz = 5.5f + Random.nextFloat() * 4.5f,
+                        life = 0.55f + Random.nextFloat() * 0.35f,
+                        size = if (isBluePlasma) 0.085f else 0.07f,
+                        r = if (isBluePlasma) 0.55f else 1.0f,
+                        g = if (isBluePlasma) 0.90f else 0.82f,
+                        b = if (isBluePlasma) 1.0f else 0.24f
+                    )
+                }
+            }
+
+            // Interceptor Surge Waves
             if (surgeActive > 0f) {
                 surgeActive -= dt
                 if (surgeActive <= 0f) {
                     wave++
                     score += 250f
-                    surgeCooldown = max(14f, 24f - wave * 1.2f)
-                    showBanner("🌴 WAVE ${wave - 1} SURVIVED! +250", false)
+                    surgeCooldown = max(13f, 22f - wave * 1.1f)
+                    showBanner("⭐ WAVE ${wave - 1} CLEARED! +250", false)
                 }
             } else if (surgeWarn > 0f) {
                 surgeWarn -= dt
                 if (surgeWarn <= 0f) {
                     surgeActive = 8.5f
-                    showBanner("⚡ SHARK SURGE! SPRINT NOW!", true)
+                    showBanner("⚠ INTERCEPTORS SURGING — FULL THRUST!", true)
                 }
             } else {
                 surgeCooldown -= dt
                 if (surgeCooldown <= 0f) {
-                    surgeWarn = 3.0f
-                    showBanner("⚠ REEF SHARK SURGING SOON!", true)
+                    surgeWarn = 2.8f
+                    showBanner("⚠ ENEMY SQUADRON LOCKING ON!", true)
                 }
             }
 
+            // Enemy warning plasma fire when surging or close
+            enemyFireTimer -= dt
+            if (enemyFireTimer <= 0f && (surgeActive > 0f || leadMeters < 22f) && enemyStunSec <= 0f) {
+                enemyFireTimer = if (surgeActive > 0f) 0.95f else 1.9f
+                val sideOffset = if (Random.nextBoolean()) -1.25f else 1.25f
+                spawnProjectile(
+                    isEnemy = true, isMissile = false,
+                    x = enemyX + sideOffset * 0.35f, y = 0.58f, z = enemyZ - 0.8f,
+                    vx = sideOffset * 0.65f, vy = (Random.nextFloat() - 0.5f) * 0.3f, vz = -22f,
+                    r = 1.0f, g = 0.16f, b = 0.24f
+                )
+            }
+
+            // Turbo Boost Rings
             if (boostActive > 0f) boostActive = max(0f, boostActive - dt)
             if (ringActive) {
-                ringZ += (boatSpeed * 1.9f + 5.5f) * dt
-                if (abs(ringZ - (-1.2f)) < 1.4f && w >= ringTargetWatts) {
+                ringZ += (shipSpeed * 2.1f + 6.5f) * dt
+                if (abs(ringZ - (-1.2f)) < 1.5f && w >= ringTargetWatts) {
                     ringActive = false
                     boostActive = 4.5f
                     score += 150f
                     leadMeters = min(60f, leadMeters + 5.5f)
-                    showBanner("⚡ TURBO REEF BOOST! +150", false)
+                    showBanner("⚡ BLUE PLASMA OVERDRIVE! +150", false)
                 }
                 if (ringZ > 8f) ringActive = false
             } else {
                 ringTimer -= dt
                 if (ringTimer <= 0f) {
                     ringActive = true
-                    ringZ = -52f
+                    ringZ = -58f
                     ringTargetWatts = min(210f, difficulty.baseWatts * 0.9f + wave * 5f)
-                    ringTimer = 12.5f
+                    ringTimer = 13.5f
                 }
             }
 
-            val predW = difficulty.baseWatts + (wave - 1) * 7f + if (surgeActive > 0f) difficulty.surgeBoost else 0f
-            val effW = w + (if (boostActive > 0f) 48f else 0f) + (if (spm >= 26) 8f else 0f)
-            val rate = ((effW - predW) / 22f).coerceIn(-6.5f, 5.5f)
+            // Mario Kart-style floating Item Cubes
+            if (itemCubeActive) {
+                itemCubeZ += (shipSpeed * 1.85f + 5.5f) * dt
+                if (abs(itemCubeZ - (-1.2f)) < 1.85f && w >= 40f) {
+                    itemCubeActive = false
+                    val roll = Random.nextInt(4)
+                    val picked = when (roll) {
+                        0 -> PickupType.TRIPLE_LASER
+                        1 -> PickupType.HOMING_MISSILE
+                        2 -> PickupType.EMP_BLAST
+                        else -> if (!hasShield) PickupType.SHIELD else PickupType.HOMING_MISSILE
+                    }
+                    if (picked == PickupType.SHIELD) {
+                        hasShield = true
+                        score += 100f
+                        showBanner("📦 PICKUP: 🛡 DEFLECTOR SHIELD ONLINE!", false)
+                    } else {
+                        heldItem = picked
+                        itemAutoFireTimer = 1.65f
+                        score += 75f
+                        showBanner("📦 PICKUP: ${picked.icon} ${picked.title}!", false)
+                    }
+                    spawnExplosion(0f, 0.95f, -1.2f, 1.0f, 0.90f, 0.25f, 14)
+                }
+                if (itemCubeZ > 8f) itemCubeActive = false
+            } else if (heldItem == PickupType.NONE) {
+                itemTimer -= dt
+                if (itemTimer <= 0f) {
+                    itemCubeActive = true
+                    itemCubeZ = -58f
+                    itemCubeX = (Random.nextFloat() - 0.5f) * 1.1f
+                    itemTimer = 7.5f + Random.nextFloat() * 3.0f
+                }
+            }
+
+            // Fire held weapon (manual tap, strong pull, or smooth hands-free auto-fire!)
+            if (heldItem != PickupType.NONE) {
+                itemAutoFireTimer -= dt
+                val strongPullFire = itemAutoFireTimer < 1.05f && w >= difficulty.baseWatts * 1.12f
+                if (manualFireQueued || strongPullFire || itemAutoFireTimer <= 0f) {
+                    fireHeldItem(enemyX, enemyZ)
+                }
+            } else {
+                manualFireQueued = false
+            }
+
+            // Pursuit gap physics
+            val predW = difficulty.baseWatts + (wave - 1) * 7f +
+                (if (surgeActive > 0f) difficulty.surgeBoost else 0f) -
+                (if (enemyStunSec > 0f) 75f else 0f)
+            val effW = w + (if (boostActive > 0f) 52f else 0f) + (if (spm >= 26) 8f else 0f)
+            val rate = ((effW - predW) / 22f).coerceIn(-6.5f, 6.0f)
             leadMeters = (leadMeters + rate * dt).coerceIn(0f, 60f)
-
-            if (!hasShield && leadMeters >= 42f && w >= difficulty.baseWatts) {
-                shieldCharge = min(100f, shieldCharge + dt * 15f)
-                if (shieldCharge >= 100f) {
-                    hasShield = true
-                    showBanner("🛡 REEF SHIELD CHARGED!", false)
-                }
-            }
 
             val mult = when {
                 leadMeters >= 42f -> 2.0f
@@ -674,10 +980,11 @@ class PredatorChaseView @JvmOverloads constructor(
             if (leadMeters <= 0.1f) {
                 if (hasShield) {
                     hasShield = false
-                    shieldCharge = 0f
-                    leadMeters = 22f
+                    leadMeters = 24f
                     surgeActive = 0f
-                    showBanner("🛡 SHIELD BLOCKED BITE!", false)
+                    enemyStunSec = 2.5f
+                    spawnExplosion(0f, 0.7f, 0.5f, 0.25f, 0.90f, 1.0f, 20)
+                    showBanner("🛡 DEFLECTOR SHIELD BLASTED ATTACKERS BACK!", false)
                 } else {
                     caught = true
                     running = false
@@ -691,19 +998,6 @@ class PredatorChaseView @JvmOverloads constructor(
                 surgeActive > 0f || leadMeters < 14f -> DRAG_STORM
                 else -> DRAG_NORMAL
             }
-
-            // Oar splash + stern spray particles
-            if (Random.nextFloat() < 0.85f) {
-                val side = if (Random.nextBoolean()) -1f else 1f
-                val p = particles[pCursor++ % particles.size]
-                p.x = side * (0.45f + Random.nextFloat() * 1.1f)
-                p.y = 0.08f
-                p.z = -0.3f + Random.nextFloat() * 1.2f
-                p.vx = side * (0.7f + Random.nextFloat() * 0.9f)
-                p.vy = 1.2f + Random.nextFloat() * 1.1f
-                p.vz = 2.6f + Random.nextFloat()
-                p.life = 1.0f
-            }
         }
 
         private fun renderScene() {
@@ -713,8 +1007,9 @@ class PredatorChaseView @JvmOverloads constructor(
                 surgeWarn > 0f -> 0.45f
                 else -> 0.0f
             }
+            val isBluePlasma = watts >= 250f || boostActive > 0f
 
-            // 1. Tropical Coral Lagoon Sky, Cumulus Clouds & Caustic Ocean
+            // 1. Bright Sunlit Skyworld & Cloud Sea Backdrop
             GLES20.glDisable(GLES20.GL_DEPTH_TEST)
             GLES20.glUseProgram(bgProg)
             val aPosBg = GLES20.glGetAttribLocation(bgProg, "aPos")
@@ -724,160 +1019,189 @@ class PredatorChaseView @JvmOverloads constructor(
             GLES20.glUniform1f(GLES20.glGetUniformLocation(bgProg, "uDist"), worldDist)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(bgProg, "uAspect"), aspect)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(bgProg, "uSurge"), surgeAmt)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(bgProg, "uBoost"), if (boostActive > 0f) 1f else 0f)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(bgProg, "uHorizon"), 0.57f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(bgProg, "uBoost"), if (isBluePlasma) 1f else 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(bgProg, "uHorizon"), 0.56f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-            // 2. Smooth-Shaded 3D World
+            // 2. Smooth-Shaded 3D Flight World
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
             GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glUseProgram(meshProg)
 
-            val fov = if (boostActive > 0f) 63f else 54f
-            Matrix.perspectiveM(projMat, 0, fov, aspect, 0.2f, 95f)
-            val shake = if (surgeActive > 0f) sin(animTime * 34f) * 0.055f else 0f
-            val camSway = sin(animTime * 1.4f) * 0.14f
-            Matrix.setLookAtM(viewMat, 0, 0.85f + camSway + shake, 2.35f + shake * 0.4f, 6.1f, 0f, 0.40f, -11f, 0f, 1f, 0f)
+            val fov = if (isBluePlasma) 64f else 55f
+            Matrix.perspectiveM(projMat, 0, fov, aspect, 0.2f, 105f)
+            val thrustShake = if (watts >= 150f || surgeActive > 0f) sin(animTime * 38f) * 0.045f else 0f
+            val camSway = sin(animTime * 1.15f) * 0.22f
+            Matrix.setLookAtM(viewMat, 0, 0.55f + camSway + thrustShake, 2.35f + thrustShake * 0.4f, 6.2f, 0f, 0.65f, -14f, 0f, 1f, 0f)
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(meshProg, "uProj"), 1, false, projMat, 0)
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(meshProg, "uView"), 1, false, viewMat, 0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(meshProg, "uSurge"), surgeAmt)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(meshProg, "uTime"), animTime)
 
-            // Tropical Sandy Palm Islets along outer lagoon
-            for (isl in islets) {
+            // Lush Floating Sky Islands
+            for (isl in islands) {
                 val s = isl.scale
-                // Golden sandbar mound
-                drawMesh(mSphere, trs(isl.x, -0.55f, isl.z, 0f, isl.rot, 0f, s * 2.9f, s * 0.85f, s * 2.6f), 0.96f, 0.88f, 0.66f, matType = 1f)
-                // Lush tropical greenery mound
-                drawMesh(mSphere, trs(isl.x, 0.05f, isl.z, 0f, isl.rot, 0f, s * 1.9f, s * 0.55f, s * 1.7f), 0.18f, 0.66f, 0.32f, matType = 1f)
-                // Curved palm trunk (3 segments)
-                val lean = if (isl.x < 0f) 14f else -14f
-                drawMesh(mCylinder, trs(isl.x, 0.85f * s, isl.z, 0f, isl.rot, lean, s * 0.14f, s * 1.5f, s * 0.14f), 0.58f, 0.40f, 0.24f, matType = 1f)
-                val topX = isl.x - sin(lean * PI / 180.0).toFloat() * 0.95f * s
-                val topY = 1.65f * s
-                // Swaying crown of 6 palm fronds
-                val sway = sin(animTime * 2.2f + isl.z) * 5f
-                for (f in 0 until 6) {
-                    val ang = f * 60f + isl.rot
-                    drawMesh(mPalmFrond, trs(topX, topY, isl.z, 18f + sway, ang, 0f, s * 1.35f, s * 0.9f, s * 1.35f), 0.14f, 0.72f, 0.28f, matType = 1f)
-                }
+                val bobY = isl.y + sin(animTime * 1.3f + isl.rot) * 0.22f
+                // Inverted rocky cone underside
+                drawMesh(mCone, trs(isl.x, bobY - 0.1f * s, isl.z, 180f, isl.rot, 0f, s * 2.2f, s * 2.6f, s * 2.0f), 0.46f, 0.50f, 0.58f, matType = 1f)
+                // Emerald grassy island mesa cap
+                drawMesh(mSphere, trs(isl.x, bobY + 0.05f * s, isl.z, 0f, isl.rot, 0f, s * 2.35f, s * 0.65f, s * 2.15f), 0.16f, 0.72f, 0.36f, matType = 1f)
+                // Glowing energy crystal spire rising from the island
+                drawMesh(mCone, trs(isl.x + s * 0.35f, bobY + 0.45f * s, isl.z, 8f, isl.rot, -10f, s * 0.32f, s * 1.85f, s * 0.32f), isl.crystalR, isl.crystalG, isl.crystalB, isl.crystalR * 0.45f, isl.crystalG * 0.45f, isl.crystalB * 0.45f, matType = 2f)
+                drawMesh(mCone, trs(isl.x - s * 0.55f, bobY + 0.38f * s, isl.z + s * 0.2f, -10f, isl.rot + 60f, 14f, s * 0.22f, s * 1.15f, s * 0.22f), isl.crystalR, isl.crystalG, isl.crystalB, isl.crystalR * 0.35f, isl.crystalG * 0.35f, isl.crystalB * 0.35f, matType = 2f)
+                // Small floating satellite rock below island
+                drawMesh(mOctahedron, trs(isl.x + s * 1.1f, bobY - 1.45f * s, isl.z + s * 0.4f, animTime * 20f, isl.rot, 0f, s * 0.42f, s * 0.55f, s * 0.42f), 0.48f, 0.52f, 0.60f, matType = 1f)
             }
 
-            // Lush Multi-Tier 3D Coral Reef Formations
-            for (c in corals) {
-                val s = c.scale
-                // Textured reef limestone base
-                drawMesh(mSphere, trs(c.x, -0.40f, c.z, 0f, c.rot, 0f, s * 1.35f, s * 0.62f, s * 1.25f), 0.82f, 0.76f, 0.64f, matType = 1f)
-                when (c.kind) {
-                    0 -> { // Staghorn Coral Cluster
-                        drawMesh(mCone, trs(c.x, -0.05f, c.z, 12f, c.rot, 14f, s * 0.34f, s * 1.55f, s * 0.34f), c.r, c.g, c.b, c.r * 0.12f, c.g * 0.12f, c.b * 0.12f, matType = 1f)
-                        drawMesh(mCone, trs(c.x + s * 0.34f, -0.08f, c.z + 0.18f, -14f, c.rot + 55f, -18f, s * 0.26f, s * 1.22f, s * 0.26f), c.r, c.g, c.b, c.r * 0.10f, c.g * 0.10f, c.b * 0.10f, matType = 1f)
-                        drawMesh(mCone, trs(c.x - s * 0.28f, -0.10f, c.z - 0.15f, 10f, c.rot + 130f, -20f, s * 0.22f, s * 1.05f, s * 0.22f), c.r2, c.g2, c.b2, matType = 1f)
-                    }
-                    1 -> { // Stacked Table Coral + Brain Coral
-                        drawMesh(mCylinder, trs(c.x, 0.22f * s, c.z, 4f, c.rot, 0f, s * 0.92f, s * 0.16f, s * 0.92f), c.r, c.g, c.b, c.r * 0.10f, c.g * 0.10f, c.b * 0.10f, matType = 1f)
-                        drawMesh(mCylinder, trs(c.x + s * 0.25f, 0.48f * s, c.z - 0.1f, -5f, c.rot + 40f, 5f, s * 0.62f, s * 0.13f, s * 0.62f), c.r2, c.g2, c.b2, c.r2 * 0.10f, c.g2 * 0.10f, c.b2 * 0.10f, matType = 1f)
-                        drawMesh(mSphere, trs(c.x - s * 0.45f, 0.08f * s, c.z + 0.35f, 0f, 0f, 0f, s * 0.55f, s * 0.42f, s * 0.55f), c.r2, c.g2, c.b2, matType = 1f)
-                    }
-                    else -> { // Sea Anemone & Spires
-                        drawMesh(mSphere, trs(c.x, 0.15f * s, c.z, 0f, c.rot, 0f, s * 0.78f, s * 0.52f, s * 0.78f), c.r, c.g, c.b, c.r * 0.14f, c.g * 0.14f, c.b * 0.14f, matType = 1f)
-                        drawMesh(mCone, trs(c.x + s * 0.28f, -0.05f, c.z - 0.2f, 14f, c.rot, -16f, s * 0.24f, s * 1.45f, s * 0.24f), c.r2, c.g2, c.b2, matType = 1f)
-                    }
-                }
+            // Drifting Sky Rocks & Crystal Shards
+            for (rk in skyRocks) {
+                drawMesh(mOctahedron, trs(rk.x, rk.y, rk.z, animTime * rk.rotSpeed * 0.4f, animTime * rk.rotSpeed, 0f, rk.scale, rk.scale * 1.3f, rk.scale), rk.r, rk.g, rk.b, rk.r * 0.15f, rk.g * 0.15f, rk.b * 0.15f, matType = 1f)
             }
 
-            // Darting Tropical Reef Fish
-            for (f in fishes) {
-                val wag = sin(animTime * 16f + f.z) * 16f
-                drawMesh(mSphere, trs(f.x, f.y, f.z, 0f, wag, 0f, 0.11f, 0.18f, 0.32f), f.r, f.g, f.b, 0.14f, 0.10f, 0.02f)
-            }
-
-            // Spinning 3D Golden/Aqua Boost Gate
+            // Spinning 3D Boost Ring
             if (ringActive) {
                 val ready = watts >= ringTargetWatts
                 if (ready) {
-                    drawMesh(mTorus, trs(0f, 1.42f, ringZ, 0f, 0f, animTime * 85f, 1f, 1f, 1f), 0.12f, 0.98f, 0.98f, 0.18f, 0.60f, 0.70f, matType = 2f)
+                    drawMesh(mTorus, trs(0f, 1.05f, ringZ, 0f, 0f, animTime * 95f, 1.15f, 1.15f, 1.15f), 0.14f, 0.96f, 1.0f, 0.20f, 0.68f, 0.85f, matType = 2f)
                 } else {
-                    drawMesh(mTorus, trs(0f, 1.42f, ringZ, 0f, 0f, animTime * 85f, 1f, 1f, 1f), 1.0f, 0.80f, 0.18f, 0.45f, 0.28f, 0.04f, matType = 2f)
+                    drawMesh(mTorus, trs(0f, 1.05f, ringZ, 0f, 0f, animTime * 95f, 1.15f, 1.15f, 1.15f), 1.0f, 0.78f, 0.18f, 0.48f, 0.30f, 0.05f, matType = 2f)
                 }
             }
 
-            // V-Shaped Foam Wake Trails (behind Boat & Shark)
-            val strokePhase = animTime * (3.2f + spm * 0.14f)
-            val bob = sin(strokePhase) * 0.06f
-            val pitchDeg = cos(strokePhase) * 2.2f
-            drawMesh(mWake, trs(0f, 0.02f, -0.2f, 0f, 0f, 0f, 1.1f, 1f, if (boostActive > 0f) 1.55f else 1.15f), 0.92f, 0.99f, 1.0f, 0.22f, 0.36f, 0.42f, alpha = 0.42f)
-
-            // Player Sculpted 3D Racing Shell + Cockpit + Riggers + Rower + Oar Blades
-            val hullColR = if (boostActive > 0f) 0.24f else 0.97f
-            val hullColG = if (boostActive > 0f) 0.93f else 0.98f
-            val hullColB = 1.0f
-            drawMesh(mBoatHull, trs(0f, 0.06f + bob, -1.2f, pitchDeg, 0f, 0f, 1.0f, 1.0f, 1.0f), hullColR, hullColG, hullColB, 0.04f, 0.06f, 0.08f, matType = 2f)
-            // Recessed dark carbon cockpit
-            drawMesh(mBox, trs(0f, 0.24f + bob, -1.15f, pitchDeg, 0f, 0f, 0.22f, 0.05f, 0.68f), 0.09f, 0.13f, 0.18f)
-            // Coral racing deck stripe
-            drawMesh(mBox, trs(0f, 0.25f + bob, -2.25f, pitchDeg, 0f, 0f, 0.07f, 0.03f, 0.58f), 1.0f, 0.38f, 0.34f)
-            // Carbon rigger arms
-            drawMesh(mBox, trs(-0.56f, 0.26f + bob, -1.12f, 0f, 12f, 0f, 0.32f, 0.025f, 0.035f), 0.16f, 0.20f, 0.26f)
-            drawMesh(mBox, trs( 0.56f, 0.26f + bob, -1.12f, 0f, -12f, 0f, 0.32f, 0.025f, 0.035f), 0.16f, 0.20f, 0.26f)
-
-            // Articulated Rower (torso, shoulders, head, cap)
-            val leanDeg = sin(strokePhase) * 18f
-            val leanZ = sin(strokePhase) * 0.18f
-            drawMesh(mCylinder, trs(0f, 0.64f + bob, -1.15f + leanZ, leanDeg, 0f, 0f, 0.19f, 0.34f, 0.13f), 0.06f, 0.58f, 0.78f)
-            drawMesh(mSphere, trs(0f, 0.88f + bob, -1.12f + leanZ * 1.4f, 0f, 0f, 0f, 0.24f, 0.11f, 0.14f), 0.06f, 0.58f, 0.78f)
-            drawMesh(mSphere, trs(0f, 1.12f + bob, -1.10f + leanZ * 1.8f, 0f, 0f, 0f, 0.14f, 0.16f, 0.14f), 0.94f, 0.75f, 0.62f)
-            // White sun visor cap
-            drawMesh(mSphere, trs(0f, 1.21f + bob, -1.12f + leanZ * 1.8f, -10f, 0f, 0f, 0.15f, 0.07f, 0.18f), 0.98f, 0.98f, 0.99f)
-
-            // Twin Sweeping Oars with Painted Coral/Gold Blades
-            val oarYawDeg = sin(strokePhase) * 34f
-            val oarDipDeg = cos(strokePhase) * 8f
-            val oarZOff = sin(strokePhase) * 0.22f
-            drawMesh(mCylinder, trs(-1.20f, 0.25f + bob, -1.10f + oarZOff, 0f, oarYawDeg, 90f + 8f + oarDipDeg, 0.028f, 1.15f, 0.028f), 0.15f, 0.18f, 0.22f)
-            drawMesh(mCylinder, trs( 1.20f, 0.25f + bob, -1.10f - oarZOff, 0f, -oarYawDeg, -90f - 8f - oarDipDeg, 0.028f, 1.15f, 0.028f), 0.15f, 0.18f, 0.22f)
-            drawMesh(mBox, trs(-2.22f, 0.10f + bob, -1.10f + oarZOff * 2.1f, 0f, oarYawDeg, 8f, 0.28f, 0.08f, 0.02f), 1.0f, 0.42f, 0.30f)
-            drawMesh(mBox, trs( 2.22f, 0.10f + bob, -1.10f - oarZOff * 2.1f, 0f, -oarYawDeg, -8f, 0.28f, 0.08f, 0.02f), 1.0f, 0.42f, 0.30f)
-
-            // Shield bubble
-            if (hasShield) {
-                drawMesh(mSphere, trs(0f, 0.55f + bob, -1.2f, 0f, animTime * 45f, 0f, 1.48f, 0.92f, 2.65f), 0.22f, 0.94f, 1.0f, 0.12f, 0.44f, 0.55f, alpha = 0.22f)
+            // Mario Kart-Style Rainbow-Gold Spinning Item Cube!
+            if (itemCubeActive) {
+                val hueR = 0.55f + 0.45f * sin(animTime * 4.5f)
+                val hueG = 0.55f + 0.45f * sin(animTime * 4.5f + 2.09f)
+                val hueB = 0.55f + 0.45f * sin(animTime * 4.5f + 4.18f)
+                val cubeY = 0.95f + sin(animTime * 5.0f) * 0.18f
+                // Outer glowing rainbow glass cube
+                drawMesh(mBox, trs(itemCubeX, cubeY, itemCubeZ, animTime * 65f, animTime * 95f, 25f, 0.46f, 0.46f, 0.46f), hueR, hueG, hueB, hueR * 0.55f, hueG * 0.55f, hueB * 0.55f, alpha = 0.72f, matType = 2f)
+                // Inner golden star/octahedron core
+                drawMesh(mOctahedron, trs(itemCubeX, cubeY, itemCubeZ, -animTime * 90f, animTime * 110f, 0f, 0.32f, 0.32f, 0.32f), 1.0f, 0.94f, 0.35f, 0.85f, 0.72f, 0.15f, matType = 2f)
             }
 
-            // Sculpted 3D Tiger / Reef Shark pursuing behind stern
+            // =================================================================
+            // Player's 3D Rocket Fighter + Signature Multi-Stage Rocket Exhaust
+            // =================================================================
+            val shipX = sin(animTime * 1.6f) * 0.32f
+            val shipY = 0.68f + sin(animTime * 2.8f) * 0.08f
+            val shipBank = -cos(animTime * 1.6f) * 10.5f
+            val shipPitch = (watts / 240f).coerceIn(0f, 1f) * 4.5f
+
+            // Main sculpted aerospace white/silver fuselage
+            drawMesh(mFighterHull, trs(shipX, shipY, -1.25f, shipPitch, 0f, shipBank, 1.0f, 1.0f, 1.0f), 0.95f, 0.97f, 1.0f, 0.04f, 0.05f, 0.07f, matType = 2f)
+            // Coral-orange racing nose stripe
+            drawMesh(mBox, trs(shipX, shipY + 0.16f, -2.05f, shipPitch + 3f, 0f, shipBank, 0.07f, 0.03f, 0.58f), 0.98f, 0.42f, 0.16f, 0.15f, 0.05f, 0.02f, matType = 2f)
+            // Glossy tinted glass cockpit canopy
+            drawMesh(mSphere, trs(shipX, shipY + 0.20f, -1.35f, shipPitch, 0f, shipBank, 0.22f, 0.15f, 0.55f), 0.08f, 0.34f, 0.56f, 0.06f, 0.26f, 0.42f, matType = 2f)
+            // Swept delta wings (left & right)
+            drawMesh(mSweptWing, trs(shipX, shipY - 0.02f, -1.10f, shipPitch, 0f, shipBank, 1.0f, 1.0f, 1.0f), 0.90f, 0.94f, 0.98f, 0.03f, 0.04f, 0.06f, matType = 2f)
+            drawMesh(mSweptWing, trs(shipX, shipY - 0.02f, -1.10f, shipPitch, 0f, shipBank, -1.0f, 1.0f, 1.0f), 0.90f, 0.94f, 0.98f, 0.03f, 0.04f, 0.06f, matType = 2f)
+            // Glowing cyan wingtip beacons
+            drawMesh(mSphere, trs(shipX - 1.55f, shipY - 0.02f, -0.58f, 0f, 0f, 0f, 0.07f, 0.07f, 0.18f), 0.22f, 0.95f, 1.0f, 0.25f, 0.85f, 1.0f, matType = 2f)
+            drawMesh(mSphere, trs(shipX + 1.55f, shipY - 0.02f, -0.58f, 0f, 0f, 0f, 0.07f, 0.07f, 0.18f), 0.22f, 0.95f, 1.0f, 0.25f, 0.85f, 1.0f, matType = 2f)
+            // Twin angled vertical tail stabilizers
+            drawMesh(mBox, trs(shipX - 0.36f, shipY + 0.28f, -0.45f, -14f, 0f, shipBank + 18f, 0.035f, 0.28f, 0.34f), 0.98f, 0.42f, 0.16f, 0.12f, 0.04f, 0.02f, matType = 2f)
+            drawMesh(mBox, trs(shipX + 0.36f, shipY + 0.28f, -0.45f, -14f, 0f, shipBank - 18f, 0.035f, 0.28f, 0.34f), 0.98f, 0.42f, 0.16f, 0.12f, 0.04f, 0.02f, matType = 2f)
+            // Twin gunmetal rear thruster bells
+            drawMesh(mCylinder, trs(shipX - 0.24f, shipY - 0.02f, -0.14f, 90f, 0f, 0f, 0.15f, 0.28f, 0.15f), 0.20f, 0.24f, 0.30f, matType = 2f)
+            drawMesh(mCylinder, trs(shipX + 0.24f, shipY - 0.02f, -0.14f, 90f, 0f, 0f, 0.15f, 0.28f, 0.15f), 0.20f, 0.24f, 0.30f, matType = 2f)
+
+            // SIGNATURE MULTI-STAGE ROCKET EXHAUST (driven by live watts!)
+            val effExhaustW = if (running) max(30f, watts) else 45f
+            val flicker = 0.86f + 0.24f * sin(animTime * 28f)
+            val powerFactor = (effExhaustW / 180f).toDouble().pow(1.35).toFloat().coerceIn(0.20f, 2.25f)
+            val flameLen = (0.55f + powerFactor * 1.35f + if (boostActive > 0f) 0.85f else 0f) * flicker
+            val flameRad = 0.14f + (effExhaustW / 260f).coerceIn(0f, 1f) * 0.08f
+
+            val outerR: Float; val outerG: Float; val outerB: Float
+            val innerR: Float; val innerG: Float; val innerB: Float
+            when {
+                isBluePlasma -> { // 250+ W or Turbo Boost: Signature Electric Blue Plasma!
+                    outerR = 0.22f; outerG = 0.74f; outerB = 0.98f
+                    innerR = 0.94f; innerG = 0.98f; innerB = 1.00f
+                }
+                effExhaustW >= 150f -> { // 150–249 W: Intense Solar Orange + Yellow-White Core
+                    outerR = 0.98f; outerG = 0.45f; outerB = 0.09f
+                    innerR = 1.00f; innerG = 0.94f; innerB = 0.54f
+                }
+                effExhaustW >= 80f -> { // 80–149 W: Blazing Orange
+                    outerR = 0.92f; outerG = 0.35f; outerB = 0.05f
+                    innerR = 0.99f; innerG = 0.73f; innerB = 0.45f
+                }
+                else -> { // Cruise Amber/Gold
+                    outerR = 0.85f; outerG = 0.47f; outerB = 0.03f
+                    innerR = 0.99f; innerG = 0.90f; innerB = 0.54f
+                }
+            }
+            for (engX in floatArrayOf(-0.24f, 0.24f)) {
+                // Outer glowing exhaust plume
+                drawMesh(mFlameCone, trs(shipX + engX, shipY - 0.02f, -0.02f, 0f, 0f, 0f, flameRad, flameRad, flameLen), outerR, outerG, outerB, outerR * 0.95f, outerG * 0.95f, outerB * 0.95f, alpha = 0.82f)
+                // White-hot inner core
+                drawMesh(mFlameCone, trs(shipX + engX, shipY - 0.02f, -0.02f, 0f, 0f, 0f, flameRad * 0.52f, flameRad * 0.52f, flameLen * 0.58f), innerR, innerG, innerB, innerR, innerG, innerB, alpha = 0.95f)
+            }
+
+            // Deflector Shield Bubble
+            if (hasShield) {
+                drawMesh(mSphere, trs(shipX, shipY + 0.05f, -1.15f, 0f, animTime * 55f, 0f, 1.75f, 0.85f, 1.95f), 0.24f, 0.92f, 1.0f, 0.16f, 0.48f, 0.68f, alpha = 0.22f)
+            }
+
+            // Expanding EMP Shockwave Ring
+            if (empActive) {
+                drawMesh(mTorus, trs(shipX, shipY, empZ, 0f, 0f, animTime * 120f, empRadius, empRadius, 0.6f), 0.22f, 0.96f, 1.0f, 0.35f, 0.92f, 1.0f, alpha = empLife.coerceIn(0f, 1f) * 0.85f)
+            }
+
+            // =================================================================
+            // Pursuing Crimson Interceptor Squadron (Lead + 2 Flanking Wingmen)
+            // =================================================================
             val leadFrac = (leadMeters / 60f).coerceIn(0f, 1f)
-            val sharkZ = 1.10f + leadFrac * 3.45f
-            val sharkWeave = sin(animTime * (if (surgeActive > 0f) 7.5f else 3.6f)) * (0.45f - leadFrac * 0.15f)
-            val sharkYaw = -sharkWeave * 15f
-            val sR = if (surgeActive > 0f) 0.78f else 0.18f
-            val sG = if (surgeActive > 0f) 0.20f else 0.36f
-            val sB = if (surgeActive > 0f) 0.24f else 0.48f
-            val eR = if (surgeActive > 0f) 0.28f else 0.01f
-            val eG = if (surgeActive > 0f) 0.03f else 0.05f
-            val eB = if (surgeActive > 0f) 0.04f else 0.08f
+            val enemyZ = 1.25f + leadFrac * 3.55f
+            val enemyX = sin(animTime * (if (surgeActive > 0f) 5.8f else 2.8f)) * (0.75f - leadFrac * 0.2f)
+            val stunRoll = if (enemyStunSec > 0f) sin(animTime * 22f) * 55f else -enemyX * 18f
 
-            // Shark wake foam
-            drawMesh(mWake, trs(sharkWeave, 0.01f, sharkZ + 0.7f, 0f, sharkYaw, 0f, 0.75f, 1f, 0.85f), 0.92f, 0.99f, 1.0f, 0.15f, 0.28f, 0.34f, alpha = 0.36f)
-            // Sculpted shark fuselage (matType = 3 -> wet glossy tiger-stripe + white belly shader!)
-            drawMesh(mSharkBody, trs(sharkWeave, -0.06f, sharkZ, 0f, sharkYaw, 0f, 1.05f, 1.05f, 1.05f), sR, sG, sB, eR, eG, eB, matType = 3f)
-            // Curved dorsal fin
-            drawMesh(mSharkDorsal, trs(sharkWeave, 0.18f, sharkZ - 0.05f, 0f, sharkYaw, 0f, 0.85f, 0.78f, 0.85f), sR, sG, sB, eR, eG, eB, matType = 3f)
-            // Twin pectoral fins
-            drawMesh(mSharkDorsal, trs(sharkWeave - 0.38f, -0.14f, sharkZ - 0.25f, 10f, sharkYaw - 15f, 74f, 0.48f, 0.65f, 0.48f), sR, sG, sB, eR, eG, eB, matType = 3f)
-            drawMesh(mSharkDorsal, trs(sharkWeave + 0.38f, -0.14f, sharkZ - 0.25f, 10f, sharkYaw + 15f, -74f, 0.48f, 0.65f, 0.48f), sR, sG, sB, eR, eG, eB, matType = 3f)
-            // Sweeping forked crescent tail fin
-            val tailWag = sin(animTime * (if (surgeActive > 0f) 16f else 8.5f)) * 26f
-            drawMesh(mSharkTail, trs(sharkWeave + sin(animTime * 8.5f) * 0.14f, -0.02f, sharkZ + 1.55f, 0f, sharkYaw + tailWag, 0f, 0.85f, 0.85f, 0.85f), sR, sG, sB, eR, eG, eB, matType = 3f)
+            drawInterceptor(enemyX, 0.58f, enemyZ, stunRoll, 1.0f)
+            drawInterceptor(enemyX - 1.55f, 0.82f + sin(animTime * 3.1f) * 0.12f, enemyZ + 0.85f, stunRoll * 0.8f - 10f, 0.72f)
+            drawInterceptor(enemyX + 1.55f, 0.82f - sin(animTime * 3.1f) * 0.12f, enemyZ + 0.85f, stunRoll * 0.8f + 10f, 0.72f)
 
-            // Sparkling wake spray droplets
+            // Active Laser Bolts & Homing Missiles
+            for (pr in projectiles) {
+                if (!pr.active) continue
+                if (pr.isMissile) {
+                    drawMesh(mCone, trs(pr.x, pr.y, pr.z, 90f, 0f, 0f, 0.14f, 0.55f, 0.14f), 1.0f, 0.32f, 0.14f, 0.95f, 0.40f, 0.10f)
+                    drawMesh(mSphere, trs(pr.x, pr.y, pr.z - 0.15f, 0f, 0f, 0f, 0.14f, 0.14f, 0.22f), 1.0f, 0.92f, 0.35f, 1.0f, 0.85f, 0.25f)
+                } else {
+                    drawMesh(mCylinder, trs(pr.x, pr.y, pr.z, 90f, 0f, 0f, 0.055f, 1.15f, 0.055f), pr.r, pr.g, pr.b, pr.r, pr.g, pr.b)
+                }
+            }
+
+            // Sparks & Explosion Particles
             for (p in particles) {
                 if (p.life > 0f) {
-                    val ps = 0.045f + p.life * 0.065f
-                    drawMesh(mSphere, trs(p.x, p.y, p.z, 0f, 0f, 0f, ps, ps, ps), 0.96f, 0.99f, 1.0f, 0.25f, 0.35f, 0.40f, alpha = p.life * 0.85f)
+                    val ps = p.size * (0.4f + p.life * 0.8f)
+                    drawMesh(mSphere, trs(p.x, p.y, p.z, 0f, 0f, 0f, ps, ps, ps), p.r, p.g, p.b, p.r * 0.85f, p.g * 0.85f, p.b * 0.85f, alpha = p.life.coerceIn(0f, 1f))
                 }
             }
+        }
+
+        private fun drawInterceptor(cx: Float, cy: Float, cz: Float, rollDeg: Float, sc: Float) {
+            val flash = enemyHitFlash
+            val hullR = 0.20f + flash * 0.78f
+            val hullG = 0.22f + flash * 0.65f
+            val hullB = 0.28f + flash * 0.45f
+            val wingR = if (surgeActive > 0f) 0.96f else 0.78f + flash * 0.22f
+            val wingG = 0.14f + flash * 0.72f
+            val wingB = 0.18f + flash * 0.55f
+
+            drawMesh(mEnemyHull, trs(cx, cy, cz, 0f, 0f, rollDeg, sc, sc, sc), hullR, hullG, hullB, flash * 0.6f, flash * 0.35f, flash * 0.1f, matType = 2f)
+            drawMesh(mEnemyWing, trs(cx, cy, cz, 0f, 0f, rollDeg, sc, sc, sc), wingR, wingG, wingB, if (surgeActive > 0f) 0.25f else 0.05f, 0.02f, 0.03f, matType = 2f)
+            drawMesh(mEnemyWing, trs(cx, cy, cz, 0f, 0f, rollDeg, -sc, sc, sc), wingR, wingG, wingB, if (surgeActive > 0f) 0.25f else 0.05f, 0.02f, 0.03f, matType = 2f)
+            // Glowing crimson cockpit visor
+            drawMesh(mSphere, trs(cx, cy + 0.12f * sc, cz - 0.32f * sc, 0f, 0f, rollDeg, 0.16f * sc, 0.09f * sc, 0.32f * sc), 1.0f, 0.16f, 0.22f, 0.95f, 0.14f, 0.18f)
+            // Enemy red-orange ion exhaust glow
+            val efLen = (0.45f + if (surgeActive > 0f) 0.45f else 0f) * sc * (0.85f + 0.25f * sin(animTime * 24f + cx))
+            drawMesh(mFlameCone, trs(cx, cy, cz + 0.62f * sc, 0f, 0f, 0f, 0.12f * sc, 0.12f * sc, efLen), 1.0f, 0.22f, 0.12f, 0.95f, 0.28f, 0.08f, alpha = 0.80f)
         }
 
         private fun trs(
@@ -996,6 +1320,26 @@ class PredatorChaseView @JvmOverloads constructor(
             return makeMesh(v, n)
         }
 
+        /** Rocket exhaust flame cone extending along +Z (backward out of engine) */
+        private fun buildFlameCone(segs: Int): Mesh {
+            val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
+            val tip = floatArrayOf(0f, 0f, 1.0f)
+            val tipN = floatArrayOf(0f, 0f, 1f)
+            for (i in 0 until segs) {
+                val a0 = (i.toDouble() / segs) * 2.0 * PI; val a1 = ((i + 1).toDouble() / segs) * 2.0 * PI
+                val x0 = cos(a0).toFloat(); val y0 = sin(a0).toFloat()
+                val x1 = cos(a1).toFloat(); val y1 = sin(a1).toFloat()
+                val b0 = floatArrayOf(x0, y0, 0f); val b1 = floatArrayOf(x1, y1, 0f)
+                val m0 = floatArrayOf(x0 * 0.72f, y0 * 0.72f, 0.35f)
+                val m1 = floatArrayOf(x1 * 0.72f, y1 * 0.72f, 0.35f)
+                val n0 = floatArrayOf(x0, y0, 0.3f); val n1 = floatArrayOf(x1, y1, 0.3f)
+                pushSmoothTri(v, n, b0, m0, m1, n0, n0, n1)
+                pushSmoothTri(v, n, b0, m1, b1, n0, n1, n1)
+                pushSmoothTri(v, n, m0, tip, m1, n0, tipN, n1)
+            }
+            return makeMesh(v, n)
+        }
+
         private fun buildSmoothTorus(R: Float, r: Float, maj: Int, minS: Int): Mesh {
             val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
             fun pt(u: Double, w: Double) = floatArrayOf(
@@ -1019,27 +1363,35 @@ class PredatorChaseView @JvmOverloads constructor(
             return makeMesh(v, n)
         }
 
-        /** Smooth multi-station lofted racing shell hull */
-        private fun buildSculptedBoatHull(): Mesh {
+        private fun buildOctahedron(): Mesh {
             val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
-            // Stations: (z, halfWidth, topY, botY)
+            val top = floatArrayOf(0f, 1f, 0f); val bot = floatArrayOf(0f, -1f, 0f)
+            val px = floatArrayOf(1f, 0f, 0f); val nx = floatArrayOf(-1f, 0f, 0f)
+            val pz = floatArrayOf(0f, 0f, 1f); val nz = floatArrayOf(0f, 0f, -1f)
+            pushFlatTri(v, n, top, pz, px); pushFlatTri(v, n, top, px, nz)
+            pushFlatTri(v, n, top, nz, nx); pushFlatTri(v, n, top, nx, pz)
+            pushFlatTri(v, n, bot, px, pz); pushFlatTri(v, n, bot, nz, px)
+            pushFlatTri(v, n, bot, nx, nz); pushFlatTri(v, n, bot, pz, nx)
+            return makeMesh(v, n)
+        }
+
+        /** Sleek multi-station sculpted player starfighter fuselage */
+        private fun buildFighterHull(): Mesh {
+            val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
+            // (z, halfWidth, height, centerY)
             val stations = arrayOf(
-                floatArrayOf(-2.85f, 0.01f, 0.24f, 0.14f),
-                floatArrayOf(-2.10f, 0.24f, 0.24f, -0.06f),
-                floatArrayOf(-1.00f, 0.44f, 0.24f, -0.22f),
-                floatArrayOf( 0.10f, 0.46f, 0.22f, -0.24f),
-                floatArrayOf( 1.25f, 0.30f, 0.19f, -0.14f),
-                floatArrayOf( 2.35f, 0.02f, 0.15f, 0.06f)
+                floatArrayOf(-1.65f, 0.02f, 0.02f, 0.00f),
+                floatArrayOf(-1.05f, 0.22f, 0.14f, 0.02f),
+                floatArrayOf(-0.35f, 0.36f, 0.22f, 0.04f),
+                floatArrayOf( 0.45f, 0.42f, 0.22f, 0.02f),
+                floatArrayOf( 1.05f, 0.38f, 0.18f, 0.00f),
+                floatArrayOf( 1.12f, 0.04f, 0.04f, 0.00f)
             )
             val segs = 12
             fun ringPt(st: FloatArray, k: Int): Pair<FloatArray, FloatArray> {
                 val ang = (k.toDouble() / segs) * 2.0 * PI
                 val ca = cos(ang).toFloat(); val sa = sin(ang).toFloat()
-                val x = ca * st[1]
-                val y = if (sa >= 0f) st[2] - (1f - sa) * 0.03f else (st[2] + st[3]) * 0.5f + sa * ((st[2] - st[3]) * 0.5f)
-                val nx = ca; val ny = if (sa >= 0f) 0.9f else sa
-                val nl = sqrt((nx * nx + ny * ny).toDouble()).toFloat().coerceAtLeast(1e-4f)
-                return floatArrayOf(x, y, st[0]) to floatArrayOf(nx / nl, ny / nl, 0f)
+                return floatArrayOf(ca * st[1], st[3] + sa * st[2], st[0]) to floatArrayOf(ca, sa, 0f)
             }
             for (s in 0 until stations.lastIndex) {
                 for (k in 0 until segs) {
@@ -1054,25 +1406,37 @@ class PredatorChaseView @JvmOverloads constructor(
             return makeMesh(v, n)
         }
 
-        /** Smooth multi-station sculpted shark fuselage */
-        private fun buildSculptedSharkBody(): Mesh {
+        /** Right swept delta wing (mirror scale X = -1 for left wing) */
+        private fun buildSweptWing(): Mesh {
             val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
-            // (z, halfWidth, height, centerY)
+            val rF = floatArrayOf(0.28f, 0.04f, -0.52f)
+            val rB = floatArrayOf(0.32f, 0.03f,  0.62f)
+            val tF = floatArrayOf(1.58f, -0.02f, 0.22f)
+            val tB = floatArrayOf(1.52f, -0.03f, 0.65f)
+            val rFb = floatArrayOf(0.28f, -0.05f, -0.52f)
+            val rBb = floatArrayOf(0.32f, -0.05f,  0.62f)
+            // Top & bottom surfaces + leading/trailing edges
+            pushFlatTri(v, n, rF, rB, tB); pushFlatTri(v, n, rF, tB, tF)
+            pushFlatTri(v, n, rFb, tB, rBb); pushFlatTri(v, n, rFb, tF, tB)
+            pushFlatTri(v, n, rF, tF, rFb); pushFlatTri(v, n, rB, rBb, tB)
+            return makeMesh(v, n)
+        }
+
+        /** Aggressive angular crimson interceptor hull */
+        private fun buildEnemyHull(): Mesh {
+            val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
             val stations = arrayOf(
-                floatArrayOf(-1.65f, 0.02f, 0.02f, -0.02f),
-                floatArrayOf(-1.25f, 0.28f, 0.19f, 0.00f),
-                floatArrayOf(-0.65f, 0.48f, 0.34f, 0.02f),
-                floatArrayOf( 0.00f, 0.52f, 0.38f, 0.02f),
-                floatArrayOf( 0.70f, 0.34f, 0.26f, 0.00f),
-                floatArrayOf( 1.45f, 0.10f, 0.12f, -0.01f)
+                floatArrayOf(-1.15f, 0.02f, 0.02f, 0.00f),
+                floatArrayOf(-0.45f, 0.34f, 0.19f, 0.02f),
+                floatArrayOf( 0.25f, 0.42f, 0.22f, 0.01f),
+                floatArrayOf( 0.72f, 0.24f, 0.16f, 0.00f),
+                floatArrayOf( 0.76f, 0.02f, 0.02f, 0.00f)
             )
-            val segs = 14
+            val segs = 8
             fun ringPt(st: FloatArray, k: Int): Pair<FloatArray, FloatArray> {
                 val ang = (k.toDouble() / segs) * 2.0 * PI
                 val ca = cos(ang).toFloat(); val sa = sin(ang).toFloat()
-                val p = floatArrayOf(ca * st[1], st[3] + sa * st[2], st[0])
-                val nm = floatArrayOf(ca, sa, 0f)
-                return p to nm
+                return floatArrayOf(ca * st[1], st[3] + sa * st[2], st[0]) to floatArrayOf(ca, sa, 0f)
             }
             for (s in 0 until stations.lastIndex) {
                 for (k in 0 until segs) {
@@ -1087,49 +1451,18 @@ class PredatorChaseView @JvmOverloads constructor(
             return makeMesh(v, n)
         }
 
-        private fun buildSculptedFin(height: Float, sweep: Float, thick: Float): Mesh {
+        /** Forward-swept menacing interceptor wing */
+        private fun buildEnemyWing(): Mesh {
             val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
-            val tip = floatArrayOf(0f, height, sweep)
-            val midF = floatArrayOf(0f, height * 0.55f, -0.18f)
-            val fL = floatArrayOf(-thick, 0f, -0.58f); val fR = floatArrayOf(thick, 0f, -0.58f)
-            val bL = floatArrayOf(-thick * 0.7f, 0f, 0.48f); val bR = floatArrayOf(thick * 0.7f, 0f, 0.48f)
-            pushFlatTri(v, n, midF, fL, bL); pushFlatTri(v, n, tip, midF, bL)
-            pushFlatTri(v, n, midF, bR, fR); pushFlatTri(v, n, tip, bR, midF)
-            pushFlatTri(v, n, tip, fR, fL); pushFlatTri(v, n, tip, bL, bR)
-            return makeMesh(v, n)
-        }
-
-        private fun buildForkedTail(): Mesh {
-            val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
-            val rootL = floatArrayOf(-0.07f, 0f, 0f); val rootR = floatArrayOf(0.07f, 0f, 0f)
-            val topTip = floatArrayOf(0f, 0.92f, 0.82f)
-            val botTip = floatArrayOf(0f, -0.52f, 0.58f)
-            val notch = floatArrayOf(0f, 0.05f, 0.36f)
-            pushFlatTri(v, n, rootL, topTip, notch); pushFlatTri(v, n, rootR, notch, topTip)
-            pushFlatTri(v, n, rootL, notch, botTip); pushFlatTri(v, n, rootR, botTip, notch)
-            return makeMesh(v, n)
-        }
-
-        private fun buildPalmFrond(): Mesh {
-            val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
-            val r = floatArrayOf(0f, 0f, 0f)
-            val mL = floatArrayOf(-0.34f, 0.22f, 0.65f); val mR = floatArrayOf(0.34f, 0.22f, 0.65f)
-            val tip = floatArrayOf(0f, -0.18f, 1.45f)
-            pushFlatTri(v, n, r, mL, tip)
-            pushFlatTri(v, n, r, tip, mR)
-            return makeMesh(v, n)
-        }
-
-        private fun buildWakeRibbon(): Mesh {
-            val v = mutableListOf<Float>(); val n = mutableListOf<Float>()
-            val up = floatArrayOf(0f, 1f, 0f)
-            // Left and right V-wake arms
-            val a0 = floatArrayOf(-0.22f, 0f, 0f); val a1 = floatArrayOf(-1.65f, 0f, 5.2f)
-            val a2 = floatArrayOf(-1.10f, 0f, 5.2f); val a3 = floatArrayOf(-0.08f, 0f, 0f)
-            pushSmoothTri(v, n, a0, a1, a2, up, up, up); pushSmoothTri(v, n, a0, a2, a3, up, up, up)
-            val b0 = floatArrayOf(0.08f, 0f, 0f); val b1 = floatArrayOf(1.10f, 0f, 5.2f)
-            val b2 = floatArrayOf(1.65f, 0f, 5.2f); val b3 = floatArrayOf(0.22f, 0f, 0f)
-            pushSmoothTri(v, n, b0, b1, b2, up, up, up); pushSmoothTri(v, n, b0, b2, b3, up, up, up)
+            val rF = floatArrayOf(0.24f, 0.04f, -0.35f)
+            val rB = floatArrayOf(0.26f, 0.02f,  0.48f)
+            val tF = floatArrayOf(1.28f, -0.10f, -0.58f)
+            val tB = floatArrayOf(1.18f, -0.08f,  0.12f)
+            val rFb = floatArrayOf(0.24f, -0.05f, -0.35f)
+            val rBb = floatArrayOf(0.26f, -0.05f,  0.48f)
+            pushFlatTri(v, n, rF, rB, tB); pushFlatTri(v, n, rF, tB, tF)
+            pushFlatTri(v, n, rFb, tB, rBb); pushFlatTri(v, n, rFb, tF, tB)
+            pushFlatTri(v, n, rF, tF, rFb); pushFlatTri(v, n, rB, rBb, tB)
             return makeMesh(v, n)
         }
 
@@ -1216,89 +1549,62 @@ class PredatorChaseView @JvmOverloads constructor(
                 float h = uHorizon;
                 if (uv.y >= h) {
                     float sy = (uv.y - h) / (1.0 - h);
-                    vec3 skyTop = mix(vec3(0.02, 0.44, 0.88), vec3(0.18, 0.14, 0.34), uSurge * 0.5);
-                    vec3 skyMid = mix(vec3(0.24, 0.78, 0.98), vec3(0.56, 0.30, 0.42), uSurge * 0.45);
-                    vec3 skyHor = mix(vec3(0.78, 0.98, 0.98), vec3(0.96, 0.54, 0.44), uSurge * 0.45);
-                    vec3 col = mix(skyHor, mix(skyMid, skyTop, smoothstep(0.12, 0.92, sy)), smoothstep(0.0, 0.62, sy));
+                    vec3 skyTop = mix(vec3(0.03, 0.24, 0.66), vec3(0.24, 0.08, 0.28), uSurge * 0.55);
+                    vec3 skyMid = mix(vec3(0.18, 0.68, 0.96), vec3(0.62, 0.24, 0.36), uSurge * 0.50);
+                    vec3 skyHor = mix(vec3(0.76, 0.96, 1.00), vec3(0.98, 0.52, 0.36), uSurge * 0.50);
+                    vec3 col = mix(skyHor, mix(skyMid, skyTop, smoothstep(0.10, 0.92, sy)), smoothstep(0.0, 0.60, sy));
 
-                    // Warm sunlit halo & solar disc
-                    vec2 sunPos = vec2(0.68, h + 0.23);
+                    // Radiant sun & atmospheric halo
+                    vec2 sunPos = vec2(0.70, h + 0.24);
                     vec2 dSun = (uv - sunPos) * vec2(uAspect, 1.0);
                     float sunDist = length(dSun);
-                    col += vec3(1.0, 0.94, 0.74) * exp(-sunDist * 6.5) * 0.72;
-                    col += vec3(1.0, 0.99, 0.92) * smoothstep(0.052, 0.028, sunDist);
+                    col += vec3(1.0, 0.94, 0.76) * exp(-sunDist * 6.0) * 0.75;
+                    col += vec3(1.0, 0.99, 0.94) * smoothstep(0.052, 0.028, sunDist);
 
-                    // Layered tropical cumulus clouds with sunlit tops & soft shadows
-                    vec2 cUv = vec2((uv.x - 0.5) * uAspect * 1.35 + uTime * 0.012, sy * 2.4);
-                    float cl = fbm(cUv * vec2(1.4, 2.6));
-                    float clShade = fbm((cUv + vec2(0.04, 0.08)) * vec2(1.4, 2.6));
-                    float cloudMask = smoothstep(0.46, 0.72, cl) * smoothstep(0.03, 0.24, sy) * smoothstep(0.96, 0.38, sy);
-                    vec3 cloudBright = mix(vec3(1.0, 0.99, 0.96), vec3(0.98, 0.78, 0.74), uSurge * 0.4);
-                    vec3 cloudDark = mix(vec3(0.68, 0.86, 0.94), vec3(0.54, 0.38, 0.46), uSurge * 0.45);
-                    vec3 cloudCol = mix(cloudDark, cloudBright, smoothstep(0.35, 0.72, clShade));
-                    col = mix(col, cloudCol, cloudMask * 0.85);
+                    // Layered sunlit sky clouds
+                    vec2 cUv = vec2((uv.x - 0.5) * uAspect * 1.3 + uTime * 0.015, sy * 2.5);
+                    float cl = fbm(cUv * vec2(1.4, 2.5));
+                    float clShade = fbm((cUv + vec2(0.04, 0.08)) * vec2(1.4, 2.5));
+                    float cloudMask = smoothstep(0.47, 0.73, cl) * smoothstep(0.02, 0.22, sy) * smoothstep(0.96, 0.40, sy);
+                    vec3 cloudBright = mix(vec3(1.0, 0.99, 0.96), vec3(1.0, 0.78, 0.68), uSurge * 0.45);
+                    vec3 cloudDark = mix(vec3(0.64, 0.84, 0.96), vec3(0.56, 0.34, 0.44), uSurge * 0.50);
+                    col = mix(col, mix(cloudDark, cloudBright, smoothstep(0.35, 0.72, clShade)), cloudMask * 0.84);
 
-                    // Distant tropical volcanic islands
-                    float isl1 = exp(-pow((uv.x - 0.20) * 7.8, 2.0)) * 0.085 + exp(-pow((uv.x - 0.27) * 13.0, 2.0)) * 0.048;
-                    float isl2 = exp(-pow((uv.x - 0.83) * 7.0, 2.0)) * 0.072 + exp(-pow((uv.x - 0.76) * 14.0, 2.0)) * 0.038;
-                    float islH = max(isl1, isl2);
-                    if (sy < islH) {
-                        float shade = smoothstep(0.0, islH, sy);
-                        vec3 islCol = mix(vec3(0.09, 0.50, 0.48), vec3(0.20, 0.70, 0.44), shade);
-                        col = mix(islCol, skyHor, 0.28);
-                    }
+                    // Subtle high-altitude stars near zenith
+                    float starMask = smoothstep(0.55, 0.95, sy);
+                    float st = smoothstep(0.985, 0.998, hash(floor(uv * vec2(220.0, 140.0))));
+                    col += vec3(0.90, 0.96, 1.0) * st * starMask * 0.55;
+
                     gl_FragColor = vec4(col, 1.0);
                     return;
                 }
 
-                // Crystal-clear tropical coral lagoon water
-                float depth = max(0.005, h - uv.y);
-                float z = 0.42 / depth;
+                // Sunlit High-Altitude Cloud Sea & Glowing Flight Corridor below
+                float depth = max(0.006, h - uv.y);
+                float z = 0.48 / depth;
                 float x = (uv.x - 0.5) * uAspect * z;
-                vec2 wPos = vec2(x, z + uDist * 0.55);
+                vec2 wPos = vec2(x, z + uDist * 0.70);
 
-                float w1 = sin(wPos.x * 2.0 + uTime * 2.3) * cos(wPos.y * 1.5 - uTime * 1.8);
-                float w2 = sin((wPos.x * 3.4 - wPos.y * 2.8) + uTime * 3.2) * 0.5;
-                float wave = (w1 + w2) * 0.5;
+                float clouds = fbm(wPos * 0.32 + vec2(0.0, uTime * 0.15));
+                vec3 deepSkySea = mix(vec3(0.06, 0.42, 0.76), vec3(0.28, 0.14, 0.32), uSurge * 0.45);
+                vec3 cloudTop = mix(vec3(0.86, 0.96, 1.00), vec3(0.98, 0.74, 0.66), uSurge * 0.40);
+                vec3 seaCol = mix(deepSkySea, cloudTop, smoothstep(0.32, 0.78, clouds) * 0.78);
 
-                // Crisp animated underwater caustics on sandy seabed
-                float c1 = abs(sin(wPos.x * 2.5 + sin(wPos.y * 1.9 + uTime * 1.7)) * cos(wPos.y * 2.2 - uTime * 1.4));
-                float c2 = abs(sin(wPos.x * 3.9 - uTime * 2.0 + cos(wPos.y * 3.0)));
-                float caustics = pow(1.0 - min(c1, c2), 4.5) * smoothstep(28.0, 1.8, z);
+                // Subtle holographic cyan skyway lane markers down the center
+                float laneEdge = smoothstep(0.18, 0.0, abs(abs(x) - 2.3)) * smoothstep(26.0, 1.8, z);
+                float dash = smoothstep(0.2, 0.8, sin(wPos.y * 1.4));
+                seaCol += vec3(0.20, 0.88, 1.0) * laneEdge * dash * 0.36;
 
-                // Shallow aqua center vs turquoise/cobalt reef drop-off
-                float channelMask = smoothstep(5.8, 1.1, abs(x));
-                vec3 deepCol = vec3(0.01, 0.34, 0.58);
-                vec3 shallowCol = vec3(0.03, 0.82, 0.86);
-                vec3 sandGlow = vec3(0.36, 0.94, 0.84);
-                vec3 waterCol = mix(deepCol, shallowCol, channelMask * 0.80 + 0.14);
-                waterCol = mix(waterCol, sandGlow, caustics * 0.44);
-
-                // Colorful submerged reef shimmer along sides
-                float reefEdge = smoothstep(2.0, 5.2, abs(x)) * smoothstep(16.0, 2.2, z);
-                float reefPatch = smoothstep(0.42, 0.84, fbm(wPos * 0.45));
-                vec3 reefGlow = mix(vec3(0.98, 0.38, 0.56), vec3(0.99, 0.68, 0.24), sin(wPos.y * 0.45) * 0.5 + 0.5);
-                waterCol = mix(waterCol, reefGlow, reefEdge * reefPatch * 0.36);
-
-                // Fresnel sky reflection & sparkling solar path
-                float fresnel = pow(1.0 - clamp(depth * 2.2, 0.0, 1.0), 3.0);
-                waterCol = mix(waterCol, vec3(0.62, 0.94, 0.98), fresnel * 0.35);
-
-                float glint = exp(-abs(uv.x - 0.68) * 13.0) * smoothstep(0.28, 0.86, wave * 0.5 + 0.5) * smoothstep(0.0, 0.22, depth);
-                waterCol += vec3(1.0, 0.98, 0.84) * glint * 0.82;
-
-                float foam = smoothstep(0.64, 0.95, wave * 0.5 + 0.5) * smoothstep(18.0, 1.4, z);
-                waterCol = mix(waterCol, vec3(0.94, 0.99, 1.0), foam * 0.28);
-
+                // Blue plasma warp streaks when boosting or 250+ W
                 if (uBoost > 0.01) {
-                    float streak = smoothstep(0.65, 0.98, sin(x * 7.5) * sin(wPos.y * 0.9 - uTime * 9.5));
-                    waterCol += vec3(0.22, 0.94, 1.0) * streak * uBoost * 0.38;
+                    float streak = smoothstep(0.62, 0.98, sin(x * 7.0) * sin(wPos.y * 1.1 - uTime * 11.0));
+                    seaCol += vec3(0.22, 0.92, 1.0) * streak * uBoost * 0.45;
                 }
 
-                float fog = smoothstep(0.0, 0.13, depth);
-                vec3 horCol = mix(vec3(0.72, 0.96, 0.98), vec3(0.94, 0.56, 0.46), uSurge * 0.4);
-                waterCol = mix(horCol, waterCol, fog);
-                gl_FragColor = vec4(waterCol, 1.0);
+                float fog = smoothstep(0.0, 0.15, depth);
+                vec3 horCol = mix(vec3(0.76, 0.96, 1.00), vec3(0.98, 0.52, 0.36), uSurge * 0.50);
+                seaCol = mix(horCol, seaCol, fog);
+                gl_FragColor = vec4(seaCol, 1.0);
             }
         """
 
@@ -1310,9 +1616,7 @@ class PredatorChaseView @JvmOverloads constructor(
             uniform mat4 uModel;
             varying vec3 vNorm;
             varying vec3 vWorld;
-            varying vec3 vLocal;
             void main() {
-                vLocal = aPos;
                 vec4 wp = uModel * vec4(aPos, 1.0);
                 vWorld = wp.xyz;
                 vNorm = normalize((uModel * vec4(aNorm, 0.0)).xyz);
@@ -1324,7 +1628,6 @@ class PredatorChaseView @JvmOverloads constructor(
             precision mediump float;
             varying vec3 vNorm;
             varying vec3 vWorld;
-            varying vec3 vLocal;
             uniform vec3 uColor;
             uniform vec3 uEmissive;
             uniform float uAlpha;
@@ -1335,48 +1638,33 @@ class PredatorChaseView @JvmOverloads constructor(
             void main() {
                 vec3 N = normalize(vNorm);
                 vec3 L = normalize(vec3(0.55, 0.85, -0.45));
-                vec3 V = normalize(vec3(0.85, 2.35, 6.1) - vWorld);
+                vec3 V = normalize(vec3(0.55, 2.35, 6.2) - vWorld);
                 vec3 H = normalize(L + V);
 
                 vec3 baseCol = uColor;
-
-                // Procedural organic micro-detail for coral/sand/foliage (matType == 1)
+                // Procedural rocky/grassy surface micro-texture on islands (matType == 1)
                 if (uMatType > 0.5 && uMatType < 1.5) {
-                    float p = sin(vWorld.x * 7.5 + vWorld.z * 6.5) * cos(vWorld.y * 9.0 + vWorld.x * 5.0);
-                    baseCol *= (0.88 + 0.18 * p);
-                }
-                // Wet tiger-shark stripes + crisp white underbelly (matType == 3)
-                if (uMatType > 2.5) {
-                    float belly = smoothstep(0.05, -0.22, vLocal.y);
-                    float stripes = smoothstep(0.25, 0.85, sin(vLocal.z * 11.0 + vLocal.y * 3.0)) * (1.0 - belly);
-                    baseCol = mix(baseCol, baseCol * 0.62, stripes * 0.55);
-                    baseCol = mix(baseCol, vec3(0.92, 0.96, 0.98), belly * 0.92);
+                    float p = sin(vWorld.x * 6.5 + vWorld.z * 5.5) * cos(vWorld.y * 8.0 + vWorld.x * 4.5);
+                    baseCol *= (0.86 + 0.18 * p);
                 }
 
                 float diff = max(dot(N, L), 0.0);
                 float hemi = N.y * 0.5 + 0.5;
-                // Bright turquoise bounce light from lagoon water below + warm sunlight above
-                vec3 waterBounce = vec3(0.08, 0.68, 0.76) * (1.0 - hemi) * 0.55;
-                vec3 skyFill = vec3(0.78, 0.95, 1.0) * hemi * 0.42;
-                vec3 col = baseCol * (waterBounce + skyFill + vec3(1.0, 0.96, 0.86) * diff * 0.88) + uEmissive;
+                vec3 cloudBounce = vec3(0.28, 0.72, 0.94) * (1.0 - hemi) * 0.48;
+                vec3 skyFill = vec3(0.84, 0.96, 1.00) * hemi * 0.44;
+                vec3 col = baseCol * (cloudBounce + skyFill + vec3(1.0, 0.96, 0.88) * diff * 0.86) + uEmissive;
 
-                // Glossy wet Fresnel rim + sharp sun specular
-                float shininess = (uMatType > 1.5) ? 48.0 : 18.0;
-                float specAmt = (uMatType > 1.5) ? 0.68 : 0.25;
+                // Metallic spacecraft sheen & Fresnel rim highlight
+                float shininess = (uMatType > 1.5) ? 56.0 : 18.0;
+                float specAmt = (uMatType > 1.5) ? 0.72 : 0.22;
                 float spec = pow(max(dot(N, H), 0.0), shininess);
                 float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-                col += vec3(1.0, 0.98, 0.90) * spec * specAmt;
-                col += vec3(0.35, 0.92, 0.98) * rim * 0.22;
-
-                // Underwater caustic shimmer near waterline
-                if (vWorld.y < 0.45) {
-                    float caust = pow(abs(sin(vWorld.x * 4.5 + uTime * 2.5) * cos(vWorld.z * 4.0 - uTime * 2.0)), 3.0);
-                    col += vec3(0.25, 0.95, 0.92) * caust * smoothstep(0.45, -0.25, vWorld.y) * 0.28;
-                }
+                col += vec3(1.0, 0.98, 0.92) * spec * specAmt;
+                col += vec3(0.38, 0.88, 1.00) * rim * 0.24;
 
                 float dist = length(vWorld.xz);
-                float fog = smoothstep(16.0, 60.0, dist);
-                vec3 fogCol = mix(vec3(0.72, 0.96, 0.98), vec3(0.94, 0.56, 0.46), uSurge * 0.4);
+                float fog = smoothstep(20.0, 74.0, dist);
+                vec3 fogCol = mix(vec3(0.76, 0.96, 1.00), vec3(0.98, 0.52, 0.36), uSurge * 0.50);
                 col = mix(col, fogCol, fog);
                 gl_FragColor = vec4(col, uAlpha);
             }
