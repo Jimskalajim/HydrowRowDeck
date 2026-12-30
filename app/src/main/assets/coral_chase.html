@@ -1,0 +1,992 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Coral Reef Predator Chase 3D</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #083b54; font-family: -apple-system, Roboto, sans-serif; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: absolute; inset: 0; pointer-events: none; }
+  .top-row {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    padding: 14px 18px;
+  }
+  .score-box {
+    background: rgba(6, 36, 56, 0.58);
+    backdrop-filter: blur(8px);
+    border: 1.5px solid rgba(103, 232, 249, 0.45);
+    border-radius: 14px;
+    padding: 8px 16px;
+    color: #fff;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.22);
+  }
+  .score-main { font-size: 26px; font-weight: 800; letter-spacing: 0.5px; line-height: 1.1; }
+  .score-sub { font-size: 13px; font-weight: 700; color: #fde047; margin-top: 3px; }
+  .shield-wrap { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; vertical-align: middle; }
+  .shield-bar { width: 64px; height: 8px; background: rgba(255,255,255,0.22); border-radius: 99px; overflow: hidden; display: inline-block; }
+  .shield-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #22d3ee, #38bdf8); transition: width 0.15s; }
+  .controls { display: flex; gap: 10px; pointer-events: auto; }
+  .pill {
+    padding: 9px 15px; border-radius: 12px; font-size: 13px; font-weight: 800;
+    color: #fff; cursor: pointer; letter-spacing: 0.4px;
+    border: 1.5px solid rgba(255,255,255,0.4);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.22);
+    transition: transform 0.08s;
+  }
+  .pill:active { transform: scale(0.95); }
+  .pill-diff { background: rgba(234, 88, 12, 0.85); border-color: #fdba74; }
+  .pill-drag-on { background: rgba(13, 148, 136, 0.88); border-color: #5eead4; }
+  .pill-drag-off { background: rgba(51, 65, 85, 0.85); border-color: #94a3b8; }
+
+  #banner {
+    position: absolute; left: 50%; top: 18%; transform: translateX(-50%);
+    padding: 10px 26px; border-radius: 999px;
+    background: rgba(6, 36, 56, 0.78);
+    border: 2px solid #38bdf8;
+    color: #fff; font-size: 20px; font-weight: 800; letter-spacing: 0.6px;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.32);
+    opacity: 0; transition: opacity 0.25s;
+    white-space: nowrap;
+  }
+  #banner.show { opacity: 1; }
+  #banner.danger { background: rgba(153, 27, 27, 0.88); border-color: #fca5a5; }
+  #banner.boost { background: rgba(8, 145, 178, 0.88); border-color: #67e8f9; }
+
+  #gap-pill {
+    position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+    padding: 7px 20px; border-radius: 999px;
+    background: rgba(6, 36, 56, 0.68);
+    border: 1.5px solid rgba(255,255,255,0.35);
+    color: #4ade80; font-size: 16px; font-weight: 800; letter-spacing: 0.6px;
+    display: flex; gap: 16px; align-items: center;
+  }
+  .gap-watts { color: #fff; }
+
+  #danger-vignette {
+    position: absolute; inset: 0; pointer-events: none;
+    box-shadow: inset 0 0 110px rgba(239, 68, 68, 0);
+    transition: box-shadow 0.15s;
+  }
+
+  #gameover {
+    position: absolute; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(4, 24, 38, 0.72);
+    backdrop-filter: blur(6px);
+    pointer-events: auto;
+  }
+  #gameover.show { display: flex; }
+  .go-card {
+    background: linear-gradient(160deg, rgba(12, 54, 78, 0.96), rgba(7, 29, 46, 0.96));
+    border: 2px solid #38bdf8; border-radius: 22px;
+    padding: 28px 44px; text-align: center; color: #fff;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+  }
+  .go-title { font-size: 38px; font-weight: 900; color: #fb7185; margin-bottom: 10px; }
+  .go-stats { font-size: 20px; font-weight: 800; color: #fde047; margin-bottom: 8px; }
+  .go-sub { font-size: 15px; color: #cbd5e1; margin-bottom: 22px; }
+  .go-btn {
+    display: inline-block; padding: 13px 34px; border-radius: 14px;
+    background: linear-gradient(135deg, #06b6d4, #0284c7);
+    border: 2px solid #67e8f9; color: #fff; font-size: 18px; font-weight: 900;
+    cursor: pointer; letter-spacing: 0.6px;
+  }
+  .go-btn:active { transform: scale(0.96); }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="danger-vignette"></div>
+<div id="hud">
+  <div class="top-row">
+    <div class="score-box">
+      <div class="score-main">SCORE <span id="scoreVal">0</span></div>
+      <div class="score-sub">
+        BEST <span id="bestVal">0</span> &nbsp;•&nbsp; WAVE <span id="waveVal">1</span>
+        <span class="shield-wrap">🛡 <span class="shield-bar"><span id="shieldFill" class="shield-fill"></span></span></span>
+      </div>
+    </div>
+    <div class="controls">
+      <div id="diffBtn" class="pill pill-diff">MODE: HUNT</div>
+      <div id="dragBtn" class="pill pill-drag-on">DRAG: AUTO (104)</div>
+    </div>
+  </div>
+  <div id="banner" class="show">🪸 CORAL REEF CHASE — PULL HANDLE OR TAP SIM</div>
+  <div id="gap-pill">
+    <span id="gapText">🦈 32.0 m LEAD</span>
+    <span class="gap-watts" id="wattsText">0 W</span>
+  </div>
+  <div id="gameover">
+    <div class="go-card">
+      <div class="go-title">🦈 CHOMPED!</div>
+      <div class="go-stats" id="goStats">SCORE 0 • BEST 0 • WAVE 1</div>
+      <div class="go-sub" id="goSub">0 m • Peak 0 W</div>
+      <div id="retryBtn" class="go-btn">↻ PLAY AGAIN</div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const canvas = document.getElementById('gl');
+  const gl = canvas.getContext('webgl', { alpha: false, antialias: true, powerPreference: 'high-performance' });
+  if (!gl) {
+    document.getElementById('banner').textContent = 'WebGL unavailable on this display';
+    return;
+  }
+
+  // ---------- Full-screen Tropical Lagoon Sky & Caustic Ocean Shader ----------
+  const bgVS = `
+    attribute vec2 aPos;
+    varying vec2 vUv;
+    void main() {
+      vUv = aPos * 0.5 + 0.5;
+      gl_Position = vec4(aPos, 0.999, 1.0);
+    }
+  `;
+
+  const bgFS = `
+    precision highp float;
+    varying vec2 vUv;
+    uniform float uTime;
+    uniform float uDist;
+    uniform float uAspect;
+    uniform float uSurge;
+    uniform float uBoost;
+    uniform float uHorizon;
+
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+    }
+    float noise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+        f.y
+      );
+    }
+    float fbm(vec2 p) {
+      float v = 0.0;
+      float a = 0.5;
+      for (int i = 0; i < 4; i++) {
+        v += a * noise(p);
+        p *= 2.03;
+        a *= 0.5;
+      }
+      return v;
+    }
+
+    void main() {
+      vec2 uv = vUv;
+      float h = uHorizon;
+
+      if (uv.y >= h) {
+        // Bright tropical sky gradient
+        float sy = (uv.y - h) / (1.0 - h);
+        vec3 skyTop = mix(vec3(0.04, 0.46, 0.86), vec3(0.18, 0.16, 0.34), uSurge * 0.55);
+        vec3 skyMid = mix(vec3(0.28, 0.78, 0.96), vec3(0.55, 0.32, 0.42), uSurge * 0.45);
+        vec3 skyHor = mix(vec3(0.75, 0.97, 0.98), vec3(0.95, 0.55, 0.45), uSurge * 0.45);
+        vec3 col = mix(skyHor, mix(skyMid, skyTop, smoothstep(0.15, 0.95, sy)), smoothstep(0.0, 0.65, sy));
+
+        // Bright tropical sun + warm halo
+        vec2 sunPos = vec2(0.68, h + 0.24);
+        vec2 dSun = (uv - sunPos) * vec2(uAspect, 1.0);
+        float sunDist = length(dSun);
+        col += vec3(1.0, 0.95, 0.78) * exp(-sunDist * 7.5) * 0.65;
+        col += vec3(1.0, 0.99, 0.92) * smoothstep(0.055, 0.032, sunDist);
+
+        // Soft drifting sunlit clouds
+        vec2 cUv = vec2((uv.x - 0.5) * uAspect * 1.4 + uTime * 0.015, sy * 2.2);
+        float cl = fbm(cUv * vec2(1.4, 2.6));
+        float cloudMask = smoothstep(0.50, 0.76, cl) * smoothstep(0.02, 0.25, sy) * smoothstep(0.95, 0.4, sy);
+        vec3 cloudCol = mix(vec3(1.0, 0.99, 0.97), vec3(0.98, 0.80, 0.78), uSurge * 0.4);
+        col = mix(col, cloudCol, cloudMask * 0.78);
+
+        // Distant lush volcanic tropical islands along horizon
+        float ix = uv.x * 6.5 + 0.4;
+        float isl1 = exp(-pow((uv.x - 0.22) * 8.5, 2.0)) * 0.068 + exp(-pow((uv.x - 0.28) * 14.0, 2.0)) * 0.038;
+        float isl2 = exp(-pow((uv.x - 0.82) * 7.5, 2.0)) * 0.058 + exp(-pow((uv.x - 0.76) * 15.0, 2.0)) * 0.030;
+        float islH = max(isl1, isl2) * (0.85 + 0.15 * sin(ix * 6.0));
+        if (sy < islH) {
+          float shade = smoothstep(0.0, islH, sy);
+          vec3 islCol = mix(vec3(0.11, 0.54, 0.52), vec3(0.18, 0.66, 0.46), shade);
+          col = mix(islCol, skyHor, 0.32);
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+        return;
+      }
+
+      // Perspective turquoise coral lagoon water
+      float depth = max(0.006, h - uv.y);
+      float z = 0.42 / depth;
+      float x = (uv.x - 0.5) * uAspect * z;
+
+      // World coordinates scrolling forward with rowing distance
+      vec2 wPos = vec2(x, z + uDist * 0.55);
+
+      // Multi-octave water ripples
+      float w1 = sin(wPos.x * 1.9 + uTime * 2.2) * cos(wPos.y * 1.4 - uTime * 1.7);
+      float w2 = sin((wPos.x * 3.1 - wPos.y * 2.6) + uTime * 3.1) * 0.5;
+      float wave = (w1 + w2) * 0.5;
+
+      // Sunlit underwater caustics on sandy reef bottom
+      float c1 = abs(sin(wPos.x * 2.4 + sin(wPos.y * 1.8 + uTime * 1.6)) * cos(wPos.y * 2.1 - uTime * 1.3));
+      float c2 = abs(sin(wPos.x * 3.7 - uTime * 1.9 + cos(wPos.y * 2.9)));
+      float caustics = pow(1.0 - min(c1, c2), 4.0) * smoothstep(26.0, 2.0, z);
+
+      // Shallow turquoise center channel vs deeper cobalt edges & reef glow
+      float channelMask = smoothstep(5.5, 1.2, abs(x));
+      vec3 deepCol = vec3(0.01, 0.36, 0.58);
+      vec3 shallowCol = vec3(0.04, 0.78, 0.82);
+      vec3 sandTint = vec3(0.28, 0.88, 0.80);
+      vec3 waterCol = mix(deepCol, shallowCol, channelMask * 0.78 + 0.15);
+      waterCol = mix(waterCol, sandTint, caustics * 0.38);
+
+      // Subtle pink/gold reef shimmer along channel sides
+      float reefEdge = smoothstep(2.2, 5.2, abs(x)) * smoothstep(14.0, 2.5, z);
+      float reefPatch = smoothstep(0.45, 0.85, fbm(wPos * 0.45));
+      vec3 reefGlow = mix(vec3(0.95, 0.40, 0.56), vec3(0.98, 0.65, 0.25), sin(wPos.y * 0.4) * 0.5 + 0.5);
+      waterCol = mix(waterCol, reefGlow, reefEdge * reefPatch * 0.32);
+
+      // Sparkle sun-glint path on water
+      float glintX = abs(uv.x - 0.68);
+      float glint = exp(-glintX * 14.0) * smoothstep(0.32, 0.85, wave * 0.5 + 0.5) * smoothstep(0.0, 0.25, depth);
+      waterCol += vec3(1.0, 0.98, 0.86) * glint * 0.75;
+
+      // White foam crests & boost speed sheen
+      float foam = smoothstep(0.62, 0.95, wave * 0.5 + 0.5) * smoothstep(18.0, 1.5, z);
+      waterCol = mix(waterCol, vec3(0.92, 0.99, 1.0), foam * 0.26);
+
+      if (uBoost > 0.01) {
+        float streak = smoothstep(0.65, 0.98, sin(x * 7.0) * sin(wPos.y * 0.9 - uTime * 9.0));
+        waterCol += vec3(0.2, 0.92, 1.0) * streak * uBoost * 0.35;
+      }
+
+      // Horizon atmospheric blend
+      float fog = smoothstep(0.0, 0.14, depth);
+      vec3 horCol = mix(vec3(0.68, 0.95, 0.97), vec3(0.92, 0.56, 0.48), uSurge * 0.4);
+      waterCol = mix(horCol, waterCol, fog);
+
+      gl_FragColor = vec4(waterCol, 1.0);
+    }
+  `;
+
+  // ---------- 3D Lit Mesh Shader (Corals, Boat, Rower, Shark, Boost Rings, Fish) ----------
+  const meshVS = `
+    attribute vec3 aPos;
+    attribute vec3 aNorm;
+    uniform mat4 uProj;
+    uniform mat4 uView;
+    uniform mat4 uModel;
+    varying vec3 vNorm;
+    varying vec3 vWorld;
+    void main() {
+      vec4 wp = uModel * vec4(aPos, 1.0);
+      vWorld = wp.xyz;
+      vNorm = normalize(mat3(uModel) * aNorm);
+      gl_Position = uProj * uView * wp;
+    }
+  `;
+
+  const meshFS = `
+    precision highp float;
+    varying vec3 vNorm;
+    varying vec3 vWorld;
+    uniform vec3 uColor;
+    uniform vec3 uEmissive;
+    uniform float uAlpha;
+    uniform float uSurge;
+    void main() {
+      vec3 N = normalize(vNorm);
+      vec3 L = normalize(vec3(0.55, 0.85, -0.45));
+      float diff = max(dot(N, L), 0.0);
+      float hemi = N.y * 0.5 + 0.5;
+      vec3 skyAmb = mix(vec3(0.10, 0.48, 0.56), vec3(0.85, 0.96, 1.0), hemi);
+      vec3 col = uColor * (skyAmb * 0.52 + vec3(1.0, 0.97, 0.88) * diff * 0.85) + uEmissive;
+
+      // Specular sun rim highlight
+      vec3 V = normalize(vec3(0.0, 3.2, 6.0) - vWorld);
+      vec3 H = normalize(L + V);
+      float spec = pow(max(dot(N, H), 0.0), 28.0);
+      col += vec3(1.0, 0.98, 0.90) * spec * 0.45;
+
+      // Tropical distance haze
+      float dist = length(vWorld.xz);
+      float fog = smoothstep(14.0, 56.0, dist);
+      vec3 fogCol = mix(vec3(0.68, 0.95, 0.97), vec3(0.92, 0.56, 0.48), uSurge * 0.4);
+      col = mix(col, fogCol, fog);
+
+      gl_FragColor = vec4(col, uAlpha);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    return s;
+  }
+  function createProgram(vs, fs) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    return p;
+  }
+
+  const bgProg = createProgram(bgVS, bgFS);
+  const meshProg = createProgram(meshVS, meshFS);
+
+  // Fullscreen quad for background
+  const quadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+
+  // ---------- Minimal 3D Matrix Math ----------
+  function mat4Identity() {
+    return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  }
+  function mat4Perspective(fovRad, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovRad * 0.5);
+    const nf = 1 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, (2 * far * near) * nf, 0
+    ]);
+  }
+  function mat4LookAt(eye, center, up) {
+    let zx = eye[0]-center[0], zy = eye[1]-center[1], zz = eye[2]-center[2];
+    let len = Math.hypot(zx, zy, zz) || 1; zx/=len; zy/=len; zz/=len;
+    let xx = up[1]*zz - up[2]*zy, xy = up[2]*zx - up[0]*zz, xz = up[0]*zy - up[1]*zx;
+    len = Math.hypot(xx, xy, xz) || 1; xx/=len; xy/=len; xz/=len;
+    let yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+      -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+      -(zx*eye[0]+zy*eye[1]+zz*eye[2]),
+      1
+    ]);
+  }
+  function mat4TRS(tx, ty, tz, rx, ry, rz, sx, sy, sz) {
+    const cx = Math.cos(rx), sxr = Math.sin(rx);
+    const cy = Math.cos(ry), syr = Math.sin(ry);
+    const cz = Math.cos(rz), szr = Math.sin(rz);
+    const m00 = cy * cz, m01 = cy * szr, m02 = -syr;
+    const m10 = sxr * syr * cz - cx * szr, m11 = sxr * syr * szr + cx * cz, m12 = sxr * cy;
+    const m20 = cx * syr * cz + sxr * szr, m21 = cx * syr * szr - sxr * cz, m22 = cx * cy;
+    return new Float32Array([
+      m00*sx, m01*sx, m02*sx, 0,
+      m10*sy, m11*sy, m12*sy, 0,
+      m20*sz, m21*sz, m22*sz, 0,
+      tx, ty, tz, 1
+    ]);
+  }
+
+  // ---------- Procedural 3D Geometry Builders ----------
+  function makeMesh(verts, norms) {
+    const vb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    const nb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, nb);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norms), gl.STATIC_DRAW);
+    return { vb, nb, count: verts.length / 3 };
+  }
+
+  function pushTri(v, n, a, b, c) {
+    const ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+    const vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+    let nx = uy*vz - uz*vy, ny = uz*vx - ux*vz, nz = ux*vy - uy*vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    v.push(...a, ...b, ...c);
+    n.push(nx,ny,nz, nx,ny,nz, nx,ny,nz);
+  }
+
+  function buildBox() {
+    const v = [], n = [];
+    const faces = [
+      [[-1,-1, 1],[ 1,-1, 1],[ 1, 1, 1],[-1, 1, 1]],
+      [[ 1,-1,-1],[-1,-1,-1],[-1, 1,-1],[ 1, 1,-1]],
+      [[-1, 1, 1],[ 1, 1, 1],[ 1, 1,-1],[-1, 1,-1]],
+      [[-1,-1,-1],[ 1,-1,-1],[ 1,-1, 1],[-1,-1, 1]],
+      [[ 1,-1, 1],[ 1,-1,-1],[ 1, 1,-1],[ 1, 1, 1]],
+      [[-1,-1,-1],[-1,-1, 1],[-1, 1, 1],[-1, 1,-1]]
+    ];
+    for (const f of faces) {
+      pushTri(v, n, f[0], f[1], f[2]);
+      pushTri(v, n, f[0], f[2], f[3]);
+    }
+    return makeMesh(v, n);
+  }
+
+  function buildTaperedHull() {
+    // Sleek racing shell pointing along -Z
+    const v = [], n = [];
+    const bow = [0, 0.22, -2.5];
+    const stern = [0, 0.14, 2.2];
+    const midTopL = [-0.46, 0.22, 0.0], midTopR = [0.46, 0.22, 0.0];
+    const midBotL = [-0.30, -0.22, 0.0], midBotR = [0.30, -0.22, 0.0];
+    // Deck
+    pushTri(v, n, bow, midTopL, midTopR);
+    pushTri(v, n, stern, midTopR, midTopL);
+    // Sides
+    pushTri(v, n, bow, midBotL, midTopL);
+    pushTri(v, n, bow, midTopR, midBotR);
+    pushTri(v, n, stern, midTopL, midBotL);
+    pushTri(v, n, stern, midBotR, midTopR);
+    // Bottom
+    pushTri(v, n, bow, midBotR, midBotL);
+    pushTri(v, n, stern, midBotL, midBotR);
+    return makeMesh(v, n);
+  }
+
+  function buildCone(segs = 8) {
+    const v = [], n = [];
+    const apex = [0, 1, 0];
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const p0 = [Math.cos(a0), 0, Math.sin(a0)];
+      const p1 = [Math.cos(a1), 0, Math.sin(a1)];
+      pushTri(v, n, apex, p1, p0);
+    }
+    return makeMesh(v, n);
+  }
+
+  function buildSphere(lat = 7, lon = 10) {
+    const v = [], n = [];
+    for (let i = 0; i < lat; i++) {
+      const t0 = (i / lat) * Math.PI, t1 = ((i + 1) / lat) * Math.PI;
+      for (let j = 0; j < lon; j++) {
+        const p0 = (j / lon) * Math.PI * 2, p1 = ((j + 1) / lon) * Math.PI * 2;
+        const pt = (t, p) => [Math.sin(t)*Math.cos(p), Math.cos(t), Math.sin(t)*Math.sin(p)];
+        const a = pt(t0, p0), b = pt(t1, p0), c = pt(t1, p1), d = pt(t0, p1);
+        pushTri(v, n, a, b, c);
+        pushTri(v, n, a, c, d);
+      }
+    }
+    return makeMesh(v, n);
+  }
+
+  function buildTorus(R = 1.8, r = 0.18, maj = 24, min = 8) {
+    const v = [], n = [];
+    const pt = (u, w) => [
+      (R + r * Math.cos(w)) * Math.cos(u),
+      (R + r * Math.cos(w)) * Math.sin(u),
+      r * Math.sin(w)
+    ];
+    for (let i = 0; i < maj; i++) {
+      const u0 = (i / maj) * Math.PI * 2, u1 = ((i + 1) / maj) * Math.PI * 2;
+      for (let j = 0; j < min; j++) {
+        const w0 = (j / min) * Math.PI * 2, w1 = ((j + 1) / min) * Math.PI * 2;
+        const a = pt(u0, w0), b = pt(u1, w0), c = pt(u1, w1), d = pt(u0, w1);
+        pushTri(v, n, a, b, c);
+        pushTri(v, n, a, c, d);
+      }
+    }
+    return makeMesh(v, n);
+  }
+
+  function buildFin() {
+    // Curved dorsal shark fin pointing toward -Z
+    const v = [], n = [];
+    const tip = [0, 1.45, 0.35];
+    const fL = [-0.14, 0, -0.7], fR = [0.14, 0, -0.7];
+    const bL = [-0.12, 0, 0.65], bR = [0.12, 0, 0.65];
+    pushTri(v, n, tip, fL, bL);
+    pushTri(v, n, tip, bR, fR);
+    pushTri(v, n, tip, fR, fL);
+    pushTri(v, n, tip, bL, bR);
+    return makeMesh(v, n);
+  }
+
+  const M_BOX = buildBox();
+  const M_HULL = buildTaperedHull();
+  const M_CONE = buildCone(7);
+  const M_SPHERE = buildSphere(6, 9);
+  const M_TORUS = buildTorus(1.85, 0.16, 24, 8);
+  const M_FIN = buildFin();
+
+  // ---------- Vibrant Coral Reef Scenery Pool ----------
+  const coralPalette = [
+    [1.00, 0.36, 0.52], // Hot Reef Pink
+    [1.00, 0.58, 0.22], // Tangerine Coral
+    [0.72, 0.36, 0.98], // Reef Orchid Purple
+    [0.18, 0.88, 0.76], // Seafoam Aqua
+    [0.98, 0.82, 0.26], // Sunburst Yellow
+    [0.96, 0.32, 0.32]  // Crimson Brain Coral
+  ];
+  const corals = [];
+  for (let i = 0; i < 42; i++) {
+    const side = (i % 2 === 0 ? -1 : 1);
+    corals.push({
+      x: side * (4.6 + Math.random() * 8.5),
+      z: -Math.random() * 58,
+      scale: 0.75 + Math.random() * 1.45,
+      color: coralPalette[i % coralPalette.length],
+      kind: i % 3,
+      rot: Math.random() * 6.28
+    });
+  }
+
+  // Schools of bright tropical reef fish darting just under/above water
+  const fishes = [];
+  for (let i = 0; i < 16; i++) {
+    fishes.push({
+      x: (Math.random() - 0.5) * 11,
+      y: -0.18 - Math.random() * 0.15,
+      z: -Math.random() * 44,
+      speed: 2.0 + Math.random() * 3.0,
+      color: i % 2 === 0 ? [1.0, 0.85, 0.12] : [1.0, 0.45, 0.15]
+    });
+  }
+
+  // Sparkling water spray / foam particles
+  const particles = [];
+  for (let i = 0; i < 36; i++) {
+    particles.push({ x: 0, y: -5, z: 0, vx: 0, vy: 0, vz: 0, life: 0 });
+  }
+  let pCursor = 0;
+  function spawnSpray(x, y, z, vx, vy, vz) {
+    const p = particles[pCursor++ % particles.length];
+    p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz; p.life = 1.0;
+  }
+
+  // ---------- Game State ----------
+  const DIFFS = [
+    { label: 'CRUISE', baseWatts: 85, surgeBoost: 32 },
+    { label: 'HUNT', baseWatts: 125, surgeBoost: 42 },
+    { label: 'APEX', baseWatts: 165, surgeBoost: 52 }
+  ];
+  let diffIdx = 1;
+  let dynamicDrag = true;
+  let lastSentDrag = -1;
+
+  let telemetry = { watts: 0, spm: 0, mps: 0, isRacing: false };
+  let running = false, caught = false;
+  let leadMeters = 32, score = 0, bestScore = 0, wave = 1, peakWatts = 0, runDist = 0;
+  let worldDist = 0, animTime = 0;
+  let surgeCooldown = 18, surgeWarn = 0, surgeActive = 0;
+  let boostActive = 0, ringTimer = 7, ringActive = false, ringZ = -48, ringTargetWatts = 115;
+  let shieldCharge = 0, hasShield = false;
+  let bannerTimer = 3.5;
+
+  const scoreEl = document.getElementById('scoreVal');
+  const bestEl = document.getElementById('bestVal');
+  const waveEl = document.getElementById('waveVal');
+  const shieldFill = document.getElementById('shieldFill');
+  const diffBtn = document.getElementById('diffBtn');
+  const dragBtn = document.getElementById('dragBtn');
+  const bannerEl = document.getElementById('banner');
+  const gapText = document.getElementById('gapText');
+  const wattsText = document.getElementById('wattsText');
+  const vignetteEl = document.getElementById('danger-vignette');
+  const goEl = document.getElementById('gameover');
+  const goStats = document.getElementById('goStats');
+  const goSub = document.getElementById('goSub');
+
+  function showBanner(text, cls = '') {
+    bannerEl.textContent = text;
+    bannerEl.className = 'show ' + cls;
+    bannerTimer = 2.8;
+  }
+
+  function sendDrag(d) {
+    if (!dynamicDrag) return;
+    if (d !== lastSentDrag) {
+      lastSentDrag = d;
+      dragBtn.textContent = `DRAG: AUTO (${d})`;
+      if (window.RowDeckBridge && window.RowDeckBridge.setDrag) {
+        window.RowDeckBridge.setDrag(d);
+      }
+    }
+  }
+
+  function resetRun() {
+    running = false; caught = false;
+    leadMeters = 32; score = 0; wave = 1; peakWatts = 0; runDist = 0;
+    surgeCooldown = 18; surgeWarn = 0; surgeActive = 0;
+    boostActive = 0; ringTimer = 6.5; ringActive = false; ringZ = -48;
+    shieldCharge = 0; hasShield = false;
+    goEl.classList.remove('show');
+    showBanner('🪸 CORAL REEF CHASE — PULL TO ESCAPE!', '');
+    sendDrag(104);
+  }
+
+  diffBtn.addEventListener('click', () => {
+    diffIdx = (diffIdx + 1) % DIFFS.length;
+    diffBtn.textContent = 'MODE: ' + DIFFS[diffIdx].label;
+    showBanner(`DIFFICULTY: ${DIFFS[diffIdx].label} (${DIFFS[diffIdx].baseWatts}W)`, '');
+  });
+
+  dragBtn.addEventListener('click', () => {
+    dynamicDrag = !dynamicDrag;
+    lastSentDrag = -1;
+    if (dynamicDrag) {
+      dragBtn.className = 'pill pill-drag-on';
+      dragBtn.textContent = 'DRAG: AUTO (104)';
+      showBanner('DYNAMIC DRAG: ON', 'boost');
+    } else {
+      dragBtn.className = 'pill pill-drag-off';
+      dragBtn.textContent = 'DRAG: MANUAL';
+      showBanner('DYNAMIC DRAG: MANUAL LOCK', '');
+    }
+    if (window.RowDeckBridge && window.RowDeckBridge.onDynamicDragToggled) {
+      window.RowDeckBridge.onDynamicDragToggled(dynamicDrag);
+    }
+  });
+
+  document.getElementById('retryBtn').addEventListener('click', resetRun);
+
+  // Bridge hooks called from Kotlin
+  window.updateTelemetry = function(watts, spm, mps, isRacing) {
+    telemetry.watts = watts;
+    telemetry.spm = spm;
+    telemetry.mps = mps;
+    telemetry.isRacing = !!isRacing;
+  };
+  window.setBestScore = function(b) {
+    bestScore = b || 0;
+    bestEl.textContent = bestScore;
+  };
+  window.resetChaseRun = resetRun;
+
+  // ---------- Render Helpers ----------
+  const uProjLoc = gl.getUniformLocation(meshProg, 'uProj');
+  const uViewLoc = gl.getUniformLocation(meshProg, 'uView');
+  const uModelLoc = gl.getUniformLocation(meshProg, 'uModel');
+  const uColorLoc = gl.getUniformLocation(meshProg, 'uColor');
+  const uEmissiveLoc = gl.getUniformLocation(meshProg, 'uEmissive');
+  const uAlphaLoc = gl.getUniformLocation(meshProg, 'uAlpha');
+  const uSurgeMLoc = gl.getUniformLocation(meshProg, 'uSurge');
+  const aPosMLoc = gl.getAttribLocation(meshProg, 'aPos');
+  const aNormMLoc = gl.getAttribLocation(meshProg, 'aNorm');
+
+  function drawMesh(mesh, model, color, emissive = [0,0,0], alpha = 1.0) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb);
+    gl.enableVertexAttribArray(aPosMLoc);
+    gl.vertexAttribPointer(aPosMLoc, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nb);
+    gl.enableVertexAttribArray(aNormMLoc);
+    gl.vertexAttribPointer(aNormMLoc, 3, gl.FLOAT, false, 0, 0);
+    gl.uniformMatrix4fv(uModelLoc, false, model);
+    gl.uniform3fv(uColorLoc, color);
+    gl.uniform3fv(uEmissiveLoc, emissive);
+    gl.uniform1f(uAlphaLoc, alpha);
+    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+  }
+
+  let lastTs = performance.now();
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.floor(canvas.clientWidth * dpr);
+    const h = Math.floor(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+
+  function step(dt) {
+    animTime += dt;
+    const w = telemetry.watts;
+    const spm = telemetry.spm;
+    const diff = DIFFS[diffIdx];
+
+    if (bannerTimer > 0) {
+      bannerTimer -= dt;
+      if (bannerTimer <= 0 && running) bannerEl.className = '';
+    }
+
+    if (caught) {
+      worldDist += dt * 1.4;
+      return;
+    }
+
+    if (!running) {
+      worldDist += dt * 2.2;
+      if (w >= 15 || telemetry.isRacing) {
+        running = true;
+        showBanner('🦈 OUTRUN THE REEF SHARK!', 'boost');
+      }
+      return;
+    }
+
+    if (w > peakWatts) peakWatts = Math.round(w);
+    const boatSpeed = Math.max(2.2, telemetry.mps * 2.4 + (boostActive > 0 ? 4.5 : 0));
+    worldDist += boatSpeed * dt;
+    runDist += Math.max(0, telemetry.mps) * dt;
+
+    // Surge cycle
+    if (surgeActive > 0) {
+      surgeActive -= dt;
+      if (surgeActive <= 0) {
+        wave++;
+        score += 250;
+        surgeCooldown = Math.max(14, 24 - wave * 1.2);
+        showBanner(`🌴 WAVE ${wave - 1} SURVIVED! +250`, 'boost');
+      }
+    } else if (surgeWarn > 0) {
+      surgeWarn -= dt;
+      if (surgeWarn <= 0) {
+        surgeActive = 8.5;
+        showBanner('⚡ SHARK SURGE! SPRINT NOW!', 'danger');
+      }
+    } else {
+      surgeCooldown -= dt;
+      if (surgeCooldown <= 0) {
+        surgeWarn = 3.0;
+        showBanner('⚠ REEF SHARK SURGING SOON!', 'danger');
+      }
+    }
+
+    // Boost rings
+    if (boostActive > 0) boostActive = Math.max(0, boostActive - dt);
+    if (ringActive) {
+      ringZ += (boatSpeed * 1.9 + 5.5) * dt;
+      if (Math.abs(ringZ - (-1.2)) < 1.35) {
+        if (w >= ringTargetWatts) {
+          ringActive = false;
+          boostActive = 4.5;
+          score += 150;
+          leadMeters = Math.min(60, leadMeters + 5.5);
+          showBanner('⚡ TURBO REEF BOOST! +150', 'boost');
+        }
+      }
+      if (ringZ > 8) ringActive = false;
+    } else {
+      ringTimer -= dt;
+      if (ringTimer <= 0) {
+        ringActive = true;
+        ringZ = -52;
+        ringTargetWatts = Math.min(210, Math.round(diff.baseWatts * 0.9 + wave * 5));
+        ringTimer = 12.5;
+      }
+    }
+
+    // Predator chase physics
+    const predatorW = diff.baseWatts + (wave - 1) * 7 + (surgeActive > 0 ? diff.surgeBoost : 0);
+    const effW = w + (boostActive > 0 ? 48 : 0) + (spm >= 26 ? 8 : 0);
+    const rate = Math.max(-6.5, Math.min(5.5, (effW - predatorW) / 22));
+    leadMeters = Math.max(0, Math.min(60, leadMeters + rate * dt));
+
+    // Shield charge
+    if (!hasShield && leadMeters >= 42 && w >= diff.baseWatts) {
+      shieldCharge = Math.min(100, shieldCharge + dt * 15);
+      if (shieldCharge >= 100) {
+        hasShield = true;
+        showBanner('🛡 REEF SHIELD CHARGED!', 'boost');
+      }
+    }
+
+    // Score
+    const mult = leadMeters >= 42 ? 2.0 : (leadMeters >= 24 ? 1.4 : 1.0);
+    if (w > 10) score += w * 0.14 * mult * dt;
+    const iscore = Math.floor(score);
+    if (iscore > bestScore) {
+      bestScore = iscore;
+      if (window.RowDeckBridge && window.RowDeckBridge.saveBestScore) {
+        window.RowDeckBridge.saveBestScore(bestScore);
+      }
+    }
+
+    // Bite check
+    if (leadMeters <= 0.1) {
+      if (hasShield) {
+        hasShield = false; shieldCharge = 0; leadMeters = 22; surgeActive = 0;
+        showBanner('🛡 SHIELD BLOCKED BITE!', 'boost');
+      } else {
+        caught = true; running = false;
+        sendDrag(104);
+        goStats.textContent = `SCORE ${iscore}  •  BEST ${bestScore}  •  WAVE ${wave}`;
+        goSub.textContent = `${Math.round(runDist)} m  •  Peak ${peakWatts} W`;
+        goEl.classList.add('show');
+        return;
+      }
+    }
+
+    // Dynamic electromagnetic drag
+    const targetDrag = boostActive > 0 ? 75 : ((surgeActive > 0 || leadMeters < 14) ? 155 : 104);
+    sendDrag(targetDrag);
+
+    // Spawn sparkling wake spray
+    if (Math.random() < 0.75) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      spawnSpray(side * (0.45 + Math.random() * 0.3), 0.12, 0.8, side * (0.8 + Math.random()), 1.4 + Math.random(), 2.8);
+    }
+  }
+
+  function frame(ts) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.05, Math.max(0.004, (ts - lastTs) / 1000));
+    lastTs = ts;
+    resize();
+    step(dt);
+
+    // Update coral & fish scrolling
+    const scrollStep = (running ? Math.max(5.5, telemetry.mps * 3.8 + (boostActive > 0 ? 7 : 0)) : 3.0) * dt;
+    for (const c of corals) {
+      c.z += scrollStep;
+      if (c.z > 8) {
+        c.z = -54 - Math.random() * 10;
+        const side = c.x < 0 ? -1 : 1;
+        c.x = side * (4.4 + Math.random() * 8.5);
+      }
+    }
+    for (const f of fishes) {
+      f.z += (scrollStep * 0.75 + f.speed * dt);
+      f.x += Math.sin(animTime * 2.5 + f.z) * dt * 0.8;
+      if (f.z > 7) {
+        f.z = -44 - Math.random() * 8;
+        f.x = (Math.random() - 0.5) * 10;
+      }
+    }
+    for (const p of particles) {
+      if (p.life > 0) {
+        p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+        p.vy -= 4.8 * dt;
+        p.life -= dt * 1.6;
+      }
+    }
+
+    // HUD updates
+    scoreEl.textContent = Math.floor(score);
+    bestEl.textContent = bestScore;
+    waveEl.textContent = wave;
+    shieldFill.style.width = (hasShield ? 100 : Math.round(shieldCharge)) + '%';
+    wattsText.textContent = `${Math.round(telemetry.watts)} W`;
+    gapText.textContent = `🦈 ${leadMeters.toFixed(1)} m LEAD`;
+    gapText.style.color = leadMeters < 14 ? '#fb7185' : (leadMeters < 26 ? '#fde047' : '#4ade80');
+
+    const surgeAmt = surgeActive > 0 ? 1.0 : (surgeWarn > 0 ? 0.45 : 0.0);
+    const dangerPulse = (surgeActive > 0 || (running && leadMeters < 14)) ? (0.35 + 0.25 * Math.sin(animTime * 9)) : 0;
+    vignetteEl.style.boxShadow = `inset 0 0 110px rgba(239, 68, 68, ${dangerPulse.toFixed(2)})`;
+
+    // 1. Draw Full-screen Coral Lagoon Sky & Caustic Ocean
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(bgProg);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    const bgPos = gl.getAttribLocation(bgProg, 'aPos');
+    gl.enableVertexAttribArray(bgPos);
+    gl.vertexAttribPointer(bgPos, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform1f(gl.getUniformLocation(bgProg, 'uTime'), animTime);
+    gl.uniform1f(gl.getUniformLocation(bgProg, 'uDist'), worldDist);
+    gl.uniform1f(gl.getUniformLocation(bgProg, 'uAspect'), canvas.width / Math.max(1, canvas.height));
+    gl.uniform1f(gl.getUniformLocation(bgProg, 'uSurge'), surgeAmt);
+    gl.uniform1f(gl.getUniformLocation(bgProg, 'uBoost'), boostActive > 0 ? 1.0 : 0.0);
+    gl.uniform1f(gl.getUniformLocation(bgProg, 'uHorizon'), 0.56);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // 2. Draw 3D Lit Scene
+    gl.enable(gl.DEPTH_TEST);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(meshProg);
+
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const fov = (boostActive > 0 ? 64 : 56) * Math.PI / 180;
+    const proj = mat4Perspective(fov, aspect, 0.2, 90);
+    const shake = surgeActive > 0 ? Math.sin(animTime * 34) * 0.06 : 0;
+    const camEye = [0.65 + shake, 2.55 + shake * 0.5, 6.2];
+    const camTarget = [0.0, 0.45, -10.0];
+    const view = mat4LookAt(camEye, camTarget, [0, 1, 0]);
+    gl.uniformMatrix4fv(uProjLoc, false, proj);
+    gl.uniformMatrix4fv(uViewLoc, false, view);
+    gl.uniform1f(uSurgeMLoc, surgeAmt);
+
+    // Vibrant 3D Coral Reef Formations flanking both sides
+    for (const c of corals) {
+      const s = c.scale;
+      // Coral base rock
+      drawMesh(M_SPHERE, mat4TRS(c.x, -0.35, c.z, 0, c.rot, 0, s*1.1, s*0.65, s*1.1), [0.84, 0.78, 0.66]);
+      // Colorful coral branches
+      if (c.kind === 0) {
+        drawMesh(M_CONE, mat4TRS(c.x, 0.0, c.z, 0.15, c.rot, 0.2, s*0.42, s*1.55, s*0.42), c.color, [c.color[0]*0.12, c.color[1]*0.12, c.color[2]*0.12]);
+        drawMesh(M_CONE, mat4TRS(c.x + s*0.35, -0.05, c.z + 0.2, -0.2, c.rot+1, -0.25, s*0.32, s*1.2, s*0.32), c.color);
+      } else if (c.kind === 1) {
+        drawMesh(M_SPHERE, mat4TRS(c.x, 0.25*s, c.z, 0, c.rot, 0, s*0.85, s*0.58, s*0.85), c.color, [c.color[0]*0.1, c.color[1]*0.1, c.color[2]*0.1]);
+      } else {
+        drawMesh(M_CONE, mat4TRS(c.x, -0.05, c.z, 0.2, c.rot, -0.25, s*0.28, s*1.8, s*0.28), c.color);
+        drawMesh(M_CONE, mat4TRS(c.x - s*0.3, -0.05, c.z - 0.15, -0.15, c.rot+2, 0.28, s*0.25, s*1.4, s*0.25), c.color);
+      }
+    }
+
+    // Darting Tropical Reef Fish
+    for (const f of fishes) {
+      const wag = Math.sin(animTime * 14 + f.z) * 0.2;
+      drawMesh(M_SPHERE, mat4TRS(f.x, f.y, f.z, 0, wag, 0, 0.12, 0.16, 0.34), f.color, [0.15, 0.1, 0.0]);
+    }
+
+    // Glowing 3D Golden Boost Gate
+    if (ringActive) {
+      const ready = telemetry.watts >= ringTargetWatts;
+      const rc = ready ? [0.15, 0.98, 0.98] : [1.0, 0.78, 0.18];
+      const em = ready ? [0.15, 0.55, 0.65] : [0.45, 0.28, 0.02];
+      drawMesh(M_TORUS, mat4TRS(0, 1.45, ringZ, 0, 0, animTime * 1.4, 1.0, 1.0, 1.0), rc, em);
+    }
+
+    // Player 3D Racing Shell + Animated Rower + Sweeping Twin Oars
+    const strokePhase = animTime * (3.2 + telemetry.spm * 0.14);
+    const bob = Math.sin(strokePhase) * 0.07;
+    const pitch = Math.cos(strokePhase) * 0.04;
+    const hullCol = boostActive > 0 ? [0.22, 0.92, 1.0] : [0.98, 0.99, 1.0];
+    const hullEm = boostActive > 0 ? [0.08, 0.35, 0.45] : [0.02, 0.04, 0.06];
+    drawMesh(M_HULL, mat4TRS(0, 0.08 + bob, -1.2, pitch, 0, 0, 1.05, 1.0, 1.05), hullCol, hullEm);
+    // Bright coral stripe along deck
+    drawMesh(M_BOX, mat4TRS(0, 0.26 + bob, -1.35, pitch, 0, 0, 0.12, 0.05, 1.35), [1.0, 0.42, 0.35]);
+    // Rower torso & head
+    const lean = Math.sin(strokePhase) * 0.28;
+    drawMesh(M_BOX, mat4TRS(0, 0.68 + bob, -1.15 + lean*0.2, lean, 0, 0, 0.22, 0.34, 0.14), [0.08, 0.62, 0.78]);
+    drawMesh(M_SPHERE, mat4TRS(0, 1.16 + bob, -1.12 + lean*0.32, 0, 0, 0, 0.16, 0.18, 0.16), [0.96, 0.78, 0.66]);
+    // Twin sweeping oars
+    const oarYaw = Math.sin(strokePhase) * 0.55;
+    drawMesh(M_BOX, mat4TRS(-1.15, 0.26 + bob, -1.1 + oarYaw*0.3, 0, oarYaw, 0.16, 1.15, 0.035, 0.05), [0.98, 0.85, 0.35]);
+    drawMesh(M_BOX, mat4TRS( 1.15, 0.26 + bob, -1.1 - oarYaw*0.3, 0, -oarYaw, -0.16, 1.15, 0.035, 0.05), [0.98, 0.85, 0.35]);
+
+    // Shield bubble around boat when charged
+    if (hasShield) {
+      drawMesh(M_SPHERE, mat4TRS(0, 0.55 + bob, -1.2, 0, animTime, 0, 1.45, 0.95, 2.55), [0.22, 0.92, 1.0], [0.1, 0.4, 0.5], 0.22);
+    }
+
+    // 3D Reef / Tiger Shark pursuing behind your stern!
+    const leadFrac = Math.max(0, Math.min(1, leadMeters / 60));
+    // Close lead = shark right at stern (z = 1.1), big lead = further back (z = 4.6)
+    const sharkZ = 1.05 + leadFrac * 3.45;
+    const sharkWeave = Math.sin(animTime * (surgeActive > 0 ? 7.5 : 3.6)) * (0.45 - leadFrac * 0.15);
+    const sharkColor = surgeActive > 0 ? [0.85, 0.22, 0.24] : [0.24, 0.38, 0.48];
+    const sharkEm = surgeActive > 0 ? [0.35, 0.04, 0.04] : [0.02, 0.06, 0.10];
+    // Shark torso + snout
+    drawMesh(M_SPHERE, mat4TRS(sharkWeave, -0.10, sharkZ, 0, -sharkWeave * 0.25, 0, 0.52, 0.36, 1.45), sharkColor, sharkEm);
+    // Tall menacing dorsal fin cutting the surface
+    drawMesh(M_FIN, mat4TRS(sharkWeave, 0.12, sharkZ + 0.1, 0, -sharkWeave * 0.25, 0, 0.82, 0.72, 0.82), sharkColor, sharkEm);
+    // Sweeping tail fin
+    const tailWag = Math.sin(animTime * (surgeActive > 0 ? 15 : 8)) * 0.42;
+    drawMesh(M_FIN, mat4TRS(sharkWeave + tailWag*0.35, 0.02, sharkZ + 1.45, 0, tailWag, 0, 0.42, 0.58, 0.42), sharkColor, sharkEm);
+
+    // Sparkling foam & spray particles
+    for (const p of particles) {
+      if (p.life > 0) {
+        const ps = 0.06 + p.life * 0.08;
+        drawMesh(M_SPHERE, mat4TRS(p.x, p.y, p.z, 0, 0, 0, ps, ps, ps), [0.95, 0.99, 1.0], [0.2, 0.3, 0.35], p.life * 0.85);
+      }
+    }
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
