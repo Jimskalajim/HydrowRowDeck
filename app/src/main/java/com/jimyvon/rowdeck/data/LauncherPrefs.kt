@@ -4,7 +4,7 @@ import android.content.Context
 import java.io.File
 
 /**
- * Built-in high-detail water wallpaper themes (rendered live in OpenGL ES 2.0)
+ * Built-in static high-resolution scenic water photographs (bundled in drawable-nodpi)
  * plus support for a user-selected custom photo from device storage.
  */
 enum class WallpaperTheme(
@@ -12,14 +12,14 @@ enum class WallpaperTheme(
     val title: String,
     val subtitle: String,
     val accentHex: String,
-    val shaderIndex: Int
+    val drawableName: String
 ) {
-    ALPINE_SUNRISE("alpine", "Alpine Lake Sunrise", "Snow-dusted peaks & golden dawn reflections", "#F59E0B", 0),
-    TROPICAL_LAGOON("lagoon", "Turquoise Lagoon", "Crystal reef caustics & sunlit island horizon", "#06B6D4", 1),
-    GOLDEN_RIVER("river", "Golden Hour River", "Silky morning river & warm autumn mist", "#F97316", 2),
-    PACIFIC_SUNSET("sunset", "Pacific Sunset Cove", "Amber coastal swells & twilight sea stacks", "#EC4899", 3),
-    MOONLIT_BAY("moonlight", "Moonlit Midnight Bay", "Calm starry bay & low-glare silver ripples", "#6366F1", 4),
-    CUSTOM_PHOTO("custom", "Custom Photo", "Your own image from device storage", "#10B981", -1);
+    ALPINE_SUNRISE("alpine", "Maligne Lake Sunrise", "Jasper National Park peaks & glassy alpine water", "#F59E0B", "wp_alpine"),
+    TROPICAL_LAGOON("lagoon", "Turquoise Lagoon", "Crystal-clear Andaman Sea sandy lagoon", "#06B6D4", "wp_lagoon"),
+    GOLDEN_RIVER("river", "Golden Hour River", "Mirror-calm sunset reflection on the river", "#F97316", "wp_river"),
+    PACIFIC_SUNSET("sunset", "Ocean Sunset Cove", "Warm coastal twilight over calm sea swells", "#EC4899", "wp_sunset"),
+    MISTY_LAKE("mistlake", "Sunlit Lake Mist", "Tranquil lake with glowing twilight sunbeams", "#6366F1", "wp_mist_lake"),
+    CUSTOM_PHOTO("custom", "Custom Photo", "Your own photograph from device storage", "#10B981", "");
 
     companion object {
         fun fromId(id: String?): WallpaperTheme =
@@ -45,8 +45,8 @@ enum class PullToStartMode(val id: String, val label: String) {
 
 /**
  * Persists RowDeck launcher preferences:
- * - Global wake-up profile picker idle timeout (default 30 minutes)
- * - Per-user water wallpaper theme & custom photo path
+ * - Global black-screen & wake-up profile picker idle timeout (default 20 minutes)
+ * - Per-user static water photograph & custom photo path
  * - Per-user Pull-to-Start behavior
  * - Per-user MRU (most-recently-used) ordering for each Projectivy card row
  */
@@ -55,10 +55,10 @@ class LauncherPrefs(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val appContext = context.applicationContext
 
-    // --- Global Wake-Up Login Timeout ---
+    // --- Global Black-Screen & Wake-Up Login Timeout ---
 
-    /** Minutes of idle time before wake-up shows the Profile Picker. 0 = Always, -1 = Never. */
-    fun getLoginTimeoutMinutes(): Int = prefs.getInt(KEY_LOGIN_TIMEOUT_MIN, 30)
+    /** Minutes of idle time before black screen & wake-up Login Screen. 0 = Always, -1 = Never. */
+    fun getLoginTimeoutMinutes(): Int = prefs.getInt(KEY_LOGIN_TIMEOUT_MIN, 20)
 
     fun setLoginTimeoutMinutes(minutes: Int) {
         prefs.edit().putInt(KEY_LOGIN_TIMEOUT_MIN, minutes).apply()
@@ -165,7 +165,8 @@ class LauncherPrefs(context: Context) {
             0 to "Always on wake",
             5 to "5 minutes idle",
             15 to "15 minutes idle",
-            30 to "30 minutes idle (Default)",
+            20 to "20 minutes idle (Default)",
+            30 to "30 minutes idle",
             60 to "60 minutes idle",
             -1 to "Off (Stay signed in)"
         )

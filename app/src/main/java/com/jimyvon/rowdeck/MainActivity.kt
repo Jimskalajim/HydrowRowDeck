@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.CheckBox
@@ -56,6 +57,7 @@ import com.jimyvon.rowdeck.ui.PredatorChaseView
 import com.jimyvon.rowdeck.ui.ProfilePickerView
 import com.jimyvon.rowdeck.ui.ScenicWallpaperView
 import com.jimyvon.rowdeck.ui.ScenicWaterView
+import com.jimyvon.rowdeck.ui.ScreensaverOverlayView
 import com.jimyvon.rowdeck.ui.VerticalRocketView
 import com.jimyvon.rowdeck.ui.VideoWorkoutPlayerView
 import java.io.FileOutputStream
@@ -98,6 +100,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profilePickerView: ProfilePickerView
     private lateinit var homeDashboardView: HomeDashboardView
     private lateinit var activeRowRoot: LinearLayout
+    private lateinit var screensaverOverlay: ScreensaverOverlayView
 
     private lateinit var rocketView: VerticalRocketView
     private lateinit var waterView: ScenicWaterView
@@ -159,6 +162,9 @@ class MainActivity : AppCompatActivity() {
     private var lastRowActivityMs = 0L
     private var screenHeldAwake = false
     private var lastClockTickMs = 0L
+    private var lastUserInteractionMs = System.currentTimeMillis()
+    private var lastScreensaverShiftMs = 0L
+    private var currentBrightnessOverride = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     // Per-row award & HR tracking state
     private var latestMetrics: RowingMetrics = RowingMetrics()
@@ -347,12 +353,46 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // Hold screen awake only while actively rowing, watching a synced video, or within 30s of last stroke
+                // 2-stage screensaver & smart sleep:
+                // Stage 0 (0-5m): Normal screen
+                // Stage 1 (5-20m): Dimmed ambient clock screensaver over static water photo
+                // Stage 2 (20m+): Pure black screen (releases FLAG_KEEP_SCREEN_ON) -> wakes to Login Screen
                 val nowMs = System.currentTimeMillis()
-                if (engine.isRacing || videoIsPlaying || state.metrics.watts > 5 || state.metrics.spm > 0) {
+                val activeMotion = engine.isRacing || videoIsPlaying || state.metrics.watts >= 10 || state.metrics.spm > 0
+                if (activeMotion) {
                     lastRowActivityMs = nowMs
+                    lastUserInteractionMs = nowMs
+                    if (screensaverOverlay.getStage() > 0) {
+                        wakeFromScreensaver()
+                    }
                 }
-                val wantAwake = engine.isRacing || videoWorkoutActive || (lastRowActivityMs > 0L && nowMs - lastRowActivityMs < 30_000L)
+                val idleMs = nowMs - lastUserInteractionMs
+                val blackDelayMs = when (val m = launcherPrefs.getLoginTimeoutMinutes()) {
+                    in 6..180 -> m * 60_000L
+                    else -> 20 * 60_000L
+                }
+                val wantAwake: Boolean
+                if (engine.isRacing || videoWorkoutActive || ghostOverlayActive) {
+                    if (screensaverOverlay.getStage() != 0) screensaverOverlay.setStage(0)
+                    setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+                    wantAwake = true
+                } else if (idleMs >= blackDelayMs) {
+                    screensaverOverlay.setStage(2)
+                    setWindowBrightness(0.01f)
+                    wantAwake = false
+                } else if (idleMs >= 5 * 60_000L) {
+                    screensaverOverlay.setStage(1)
+                    setWindowBrightness(0.22f)
+                    if (nowMs - lastScreensaverShiftMs >= 60_000L) {
+                        lastScreensaverShiftMs = nowMs
+                        screensaverOverlay.updateClock(shiftPosition = true)
+                    }
+                    wantAwake = true
+                } else {
+                    if (screensaverOverlay.getStage() != 0) screensaverOverlay.setStage(0)
+                    setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+                    wantAwake = true
+                }
                 if (wantAwake != screenHeldAwake) {
                     screenHeldAwake = wantAwake
                     if (wantAwake) {
@@ -423,9 +463,40 @@ class MainActivity : AppCompatActivity() {
         hrClient.autoReconnectSavedIfReady()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        lastUserInteractionMs = System.currentTimeMillis()
+        if (::screensaverOverlay.isInitialized && screensaverOverlay.getStage() > 0) {
+            if (ev.action == MotionEvent.ACTION_DOWN) {
+                wakeFromScreensaver()
+            }
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun wakeFromScreensaver() {
+        val wasBlackScreen = screensaverOverlay.getStage() >= 2
+        screensaverOverlay.setStage(0)
+        setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        lastUserInteractionMs = System.currentTimeMillis()
+        launcherPrefs.markActiveNow()
+        if (wasBlackScreen && launcherPrefs.getLoginTimeoutMinutes() >= 0) {
+            showScreen(ScreenMode.PROFILE_PICKER)
+        }
+    }
+
+    private fun setWindowBrightness(brightness: Float) {
+        if (currentBrightnessOverride == brightness) return
+        currentBrightnessOverride = brightness
+        val lp = window.attributes
+        lp.screenBrightness = brightness
+        window.attributes = lp
+    }
+
     override fun onResume() {
         super.onResume()
         isInForeground = true
+        lastUserInteractionMs = System.currentTimeMillis()
         val returningFromOverlay = ghostOverlayActive
         if (ghostOverlayActive) {
             ghostOverlayActive = false
@@ -626,6 +697,15 @@ class MainActivity : AppCompatActivity() {
             onExitVideo = { closeEmbeddedVideoWorkout() }
         ).apply { visibility = View.GONE }
         outer.addView(videoPlayerView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Layer 6: Two-stage Screensaver (5m ambient clock -> 20m black screen -> Login)
+        screensaverOverlay = ScreensaverOverlayView(this).apply {
+            onWakeTap = { wakeFromScreensaver() }
+        }
+        outer.addView(screensaverOverlay, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
@@ -1212,7 +1292,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val intro = TextView(this).apply {
-            text = "Choose a live-animated water scene for $name's start page, or import your own photo."
+            text = "Choose a static water photograph for $name's start page, or import your own photo."
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, 0, 0, 12)
