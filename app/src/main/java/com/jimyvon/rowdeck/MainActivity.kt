@@ -1,7 +1,11 @@
 package com.jimyvon.rowdeck
 
+import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -27,7 +31,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import com.jimyvon.rowdeck.ble.BleHeartRateClient
 import com.jimyvon.rowdeck.data.FamilyProfile
+import com.jimyvon.rowdeck.data.LauncherPrefs
 import com.jimyvon.rowdeck.data.ProfileStore
+import com.jimyvon.rowdeck.data.PullToStartMode
+import com.jimyvon.rowdeck.data.WallpaperTheme
 import com.jimyvon.rowdeck.data.WorkoutDatabase
 import com.jimyvon.rowdeck.engine.GhostPacerEngine
 import com.jimyvon.rowdeck.model.CircuitIntensity
@@ -43,28 +50,54 @@ import com.jimyvon.rowdeck.model.formatSplit
 import com.jimyvon.rowdeck.overlay.MediaGhostOverlayService
 import com.jimyvon.rowdeck.serial.RowerSerialClient
 import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.ui.HomeCardItem
+import com.jimyvon.rowdeck.ui.HomeDashboardView
 import com.jimyvon.rowdeck.ui.PredatorChaseView
+import com.jimyvon.rowdeck.ui.ProfilePickerView
+import com.jimyvon.rowdeck.ui.ScenicWallpaperView
 import com.jimyvon.rowdeck.ui.ScenicWaterView
 import com.jimyvon.rowdeck.ui.VerticalRocketView
 import com.jimyvon.rowdeck.ui.VideoWorkoutPlayerView
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * RowDeck: ultra-lean native Kotlin Views dashboard reading /dev/ttyS1 directly.
- * Zero Jetpack Compose, zero AccessibilityService, full-screen streaming app launcher
- * with translucent touch-through Ghost Rocket HUD overlay, flexible goal modes,
- * live mid-row award banners, post-row medal summaries, family profiles, and
- * opt-in Family Leaderboard.
+ * RowDeck: ultra-lean native Kotlin Views dashboard & launcher reading /dev/ttyS1 directly.
+ * Features a 3-screen flow over a live-animated scenic water wallpaper:
+ *  1. Wake-Up Profile Picker ("Who's Rowing?") after configurable idle timeout
+ *  2. Projectivy-style Personal Start Page with 4 per-user MRU card rows
+ *  3. Clean, distraction-free Active Row Screen (Rocket Fighter Chase, Vertical Rocket, Scenic Water)
+ * Plus full-screen streaming app launcher with translucent touch-through Ghost Rocket HUD overlay.
  */
 class MainActivity : AppCompatActivity() {
 
+    private enum class ScreenMode {
+        PROFILE_PICKER,
+        HOME,
+        ACTIVE_ROW
+    }
+
+    private data class AppCandidate(
+        val label: String,
+        val pkg: String,
+        val icon: String,
+        val accentHex: String,
+        val desc: String
+    )
+
     private lateinit var db: WorkoutDatabase
     private lateinit var profileStore: ProfileStore
+    private lateinit var launcherPrefs: LauncherPrefs
     private lateinit var engine: GhostPacerEngine
     private lateinit var serial: RowerSerialClient
     private lateinit var hrClient: BleHeartRateClient
+
+    private lateinit var wallpaperView: ScenicWallpaperView
+    private lateinit var profilePickerView: ProfilePickerView
+    private lateinit var homeDashboardView: HomeDashboardView
+    private lateinit var activeRowRoot: LinearLayout
 
     private lateinit var rocketView: VerticalRocketView
     private lateinit var waterView: ScenicWaterView
@@ -99,7 +132,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var simBtn: TextView
 
     private val handler = Handler(Looper.getMainLooper())
+    private var screenMode: ScreenMode = ScreenMode.PROFILE_PICKER
     private var currentProfile: FamilyProfile = FamilyProfile("Rower 1", "#38BDF8", true)
+    private var latestRowerStatus: String = "Connecting /dev/ttyS1..."
     private var activeGoal: RowGoal = RowGoal.DEFAULT
     private var activeCircuit: IntervalWorkout? = null
     private var circuitIntensity: CircuitIntensity = CircuitIntensity.MEDIUM
@@ -109,7 +144,7 @@ class MainActivity : AppCompatActivity() {
     private var videoIsPlaying = false
     private var circuitWallClockStartMs = 0L
     private var lastCircuitSyncSeenMs = 0L
-    private var verticalMode = true // Default straight into Vertical Rockets
+    private var verticalMode = true
     private var chaseMode = false
     private var isInForeground = false
     private var ghostOverlayActive = false
@@ -123,6 +158,7 @@ class MainActivity : AppCompatActivity() {
     private var lastStrokeCount = 0
     private var lastRowActivityMs = 0L
     private var screenHeldAwake = false
+    private var lastClockTickMs = 0L
 
     // Per-row award & HR tracking state
     private var latestMetrics: RowingMetrics = RowingMetrics()
@@ -140,11 +176,34 @@ class MainActivity : AppCompatActivity() {
     private var lastMilestone500 = 0
     private var goalCompletedThisRow = false
 
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (screenMode != ScreenMode.PROFILE_PICKER) {
+                        launcherPrefs.markActiveNow()
+                    }
+                    if (::wallpaperView.isInitialized) {
+                        wallpaperView.pauseWallpaper()
+                    }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    if (launcherPrefs.shouldShowProfilePickerOnWake(engine.isRacing)) {
+                        showScreen(ScreenMode.PROFILE_PICKER)
+                    } else if (screenMode != ScreenMode.ACTIVE_ROW && isInForeground) {
+                        wallpaperView.resumeWallpaper()
+                    }
+                }
+            }
+        }
+    }
+
     private val uiTick = object : Runnable {
         override fun run() {
             val tickMs = when {
-                isInForeground && chaseMode -> 33L
-                isInForeground -> 100L
+                isInForeground && screenMode == ScreenMode.ACTIVE_ROW && chaseMode -> 33L
+                isInForeground && screenMode == ScreenMode.ACTIVE_ROW -> 100L
+                isInForeground -> 250L
                 else -> 160L
             }
             val dtSec = tickMs / 1000.0
@@ -219,54 +278,78 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (isInForeground) {
-                when {
-                    chaseMode -> chaseView.updateState(state)
-                    verticalMode -> rocketView.updateState(state)
-                    else -> waterView.updateState(state)
+                val displayDrag = if (lastDrag > 0.0) lastDrag.toInt() else manualTargetDrag
+
+                // Pull-to-Start detection on Home screen
+                if (screenMode == ScreenMode.HOME && !engine.isRacing && live.watts >= 20) {
+                    val pts = launcherPrefs.getPullToStart(currentProfile.name)
+                    if (pts != PullToStartMode.OFF) {
+                        val targetMode = resolvePullToStartMode(pts)
+                        launchGameView(targetMode, autoStart = true)
+                    }
                 }
 
-                val m = state.metrics
-                metricWatts.text = "${m.watts} W"
-                metricSplit.text = formatSplit(m.splitSecondsPer500m)
-                metricDist.text = "%.0f m".format(m.distanceMeters)
-                metricSpm.text = "${m.spm} s/m"
-                metricDrag.text = if (lastDrag > 0.0) "%.0f ▾".format(lastDrag) else "$manualTargetDrag ▾"
-                if (hr.bpm > 0) {
-                    metricHrLabel.text = if (hr.zoneLabel.isNotEmpty()) "♥ HR • ${hr.zoneLabel}" else "♥ HR"
-                    metricHr.text = "${hr.bpm} ▾"
-                    metricHr.setTextColor(Color.parseColor(hr.zoneColorHex))
-                } else if (hr.connected) {
-                    metricHrLabel.text = "♥ HR (LINKED)"
-                    metricHr.text = "-- ▾"
-                    metricHr.setTextColor(Color.parseColor("#38BDF8"))
-                } else {
-                    metricHrLabel.text = "♥ HR (TAP)"
-                    metricHr.text = "-- ▾"
-                    metricHr.setTextColor(Color.parseColor("#94A3B8"))
-                }
+                when (screenMode) {
+                    ScreenMode.PROFILE_PICKER -> {
+                        if (nowSampleMs - lastClockTickMs >= 10_000L) {
+                            lastClockTickMs = nowSampleMs
+                            profilePickerView.updateClock()
+                        }
+                    }
+                    ScreenMode.HOME -> {
+                        homeDashboardView.updateLiveStatus(latestRowerStatus, displayDrag, hr)
+                    }
+                    ScreenMode.ACTIVE_ROW -> {
+                        when {
+                            chaseMode -> chaseView.updateState(state)
+                            verticalMode -> rocketView.updateState(state)
+                            else -> waterView.updateState(state)
+                        }
 
-                if (activeGoal.type == RowGoal.GoalType.TIME) {
-                    val rem = (activeGoal.targetSeconds - m.elapsedSeconds).coerceAtLeast(0.0)
-                    metricClockLabel.text = "TIME LEFT"
-                    metricClock.text = formatClock(rem)
-                } else {
-                    metricClockLabel.text = "TIME"
-                    metricClock.text = formatClock(m.elapsedSeconds)
-                }
+                        val m = state.metrics
+                        metricWatts.text = "${m.watts} W"
+                        metricSplit.text = formatSplit(m.splitSecondsPer500m)
+                        metricDist.text = "%.0f m".format(m.distanceMeters)
+                        metricSpm.text = "${m.spm} s/m"
+                        metricDrag.text = if (lastDrag > 0.0) "%.0f ▾".format(lastDrag) else "$manualTargetDrag ▾"
+                        if (hr.bpm > 0) {
+                            metricHrLabel.text = if (hr.zoneLabel.isNotEmpty()) "♥ HR • ${hr.zoneLabel}" else "♥ HR"
+                            metricHr.text = "${hr.bpm} ▾"
+                            metricHr.setTextColor(Color.parseColor(hr.zoneColorHex))
+                        } else if (hr.connected) {
+                            metricHrLabel.text = "♥ HR (LINKED)"
+                            metricHr.text = "-- ▾"
+                            metricHr.setTextColor(Color.parseColor("#38BDF8"))
+                        } else {
+                            metricHrLabel.text = "♥ HR (TAP)"
+                            metricHr.text = "-- ▾"
+                            metricHr.setTextColor(Color.parseColor("#94A3B8"))
+                        }
 
-                renderIntervalStrip(intervalState, m.spm)
-                if (videoWorkoutActive) {
-                    videoPlayerView.updateHud(
-                        intervalState,
-                        m,
-                        lastDrag,
-                        intervalState?.targetDrag ?: manualTargetDrag
-                    )
+                        if (activeGoal.type == RowGoal.GoalType.TIME) {
+                            val rem = (activeGoal.targetSeconds - m.elapsedSeconds).coerceAtLeast(0.0)
+                            metricClockLabel.text = "TIME LEFT"
+                            metricClock.text = formatClock(rem)
+                        } else {
+                            metricClockLabel.text = "TIME"
+                            metricClock.text = formatClock(m.elapsedSeconds)
+                        }
+
+                        renderIntervalStrip(intervalState, m.spm)
+                        if (videoWorkoutActive) {
+                            videoPlayerView.updateHud(
+                                intervalState,
+                                m,
+                                lastDrag,
+                                intervalState?.targetDrag ?: manualTargetDrag
+                            )
+                        }
+                    }
                 }
 
                 // Hold screen awake only while actively rowing, watching a synced video, or within 30s of last stroke
                 val nowMs = System.currentTimeMillis()
-                if (engine.isRacing || videoIsPlaying || m.watts > 5 || m.spm > 0) {
+                if (engine.isRacing || videoIsPlaying || state.metrics.watts > 5 || state.metrics.spm > 0) {
                     lastRowActivityMs = nowMs
                 }
                 val wantAwake = engine.isRacing || videoWorkoutActive || (lastRowActivityMs > 0L && nowMs - lastRowActivityMs < 30_000L)
@@ -291,6 +374,7 @@ class MainActivity : AppCompatActivity() {
 
         db = WorkoutDatabase(this)
         profileStore = ProfileStore(this)
+        launcherPrefs = LauncherPrefs(this)
         currentProfile = profileStore.getActiveProfile()
 
         engine = GhostPacerEngine(db)
@@ -300,7 +384,13 @@ class MainActivity : AppCompatActivity() {
         engine.reloadGhosts(currentProfile.name)
 
         serial = RowerSerialClient(
-            onStatus = { msg -> runOnUiThread { statusChip.text = msg } },
+            onStatus = { msg ->
+                latestRowerStatus = msg
+                runOnUiThread {
+                    if (::statusChip.isInitialized) statusChip.text = msg
+                    if (::profilePickerView.isInitialized) profilePickerView.updateStatus(msg)
+                }
+            },
             onRawLine = { line ->
                 if (showRaw) {
                     runOnUiThread { rawSerialBox.text = line }
@@ -315,6 +405,20 @@ class MainActivity : AppCompatActivity() {
         setContentView(buildRoot())
         applyProfile(currentProfile, showToast = false)
         applyGoal(activeGoal)
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        registerReceiver(screenReceiver, filter)
+
+        val initialScreen = if (launcherPrefs.shouldShowProfilePickerOnWake(false)) {
+            ScreenMode.PROFILE_PICKER
+        } else {
+            ScreenMode.HOME
+        }
+        showScreen(initialScreen)
+
         serial.start(currentProfile.name)
         hrClient.autoReconnectSavedIfReady()
     }
@@ -322,10 +426,29 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isInForeground = true
+        val returningFromOverlay = ghostOverlayActive
         if (ghostOverlayActive) {
             ghostOverlayActive = false
             MediaGhostOverlayService.hide(this)
+            launcherPrefs.markActiveNow()
         }
+
+        if (!returningFromOverlay && !engine.isRacing &&
+            screenMode != ScreenMode.PROFILE_PICKER &&
+            launcherPrefs.shouldShowProfilePickerOnWake(false)
+        ) {
+            showScreen(ScreenMode.PROFILE_PICKER)
+        } else {
+            if (screenMode != ScreenMode.ACTIVE_ROW) {
+                wallpaperView.resumeWallpaper()
+            }
+            if (screenMode == ScreenMode.HOME) {
+                refreshHomeDashboard()
+            } else if (screenMode == ScreenMode.PROFILE_PICKER) {
+                refreshProfilePicker()
+            }
+        }
+
         handler.removeCallbacks(uiTick)
         handler.post(uiTick)
 
@@ -337,6 +460,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         isInForeground = false
+        if (::wallpaperView.isInitialized) {
+            wallpaperView.pauseWallpaper()
+        }
         if (!ghostOverlayActive && !engine.isRacing) {
             handler.removeCallbacks(uiTick)
         }
@@ -347,6 +473,10 @@ class MainActivity : AppCompatActivity() {
         isInForeground = false
         ghostOverlayActive = false
         videoWorkoutActive = false
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (_: Throwable) {
+        }
         if (::videoPlayerView.isInitialized) {
             videoPlayerView.destroyPlayer()
         }
@@ -359,52 +489,214 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        when {
+            videoWorkoutActive -> closeEmbeddedVideoWorkout()
+            screenMode == ScreenMode.ACTIVE_ROW -> showScreen(ScreenMode.HOME)
+            screenMode == ScreenMode.HOME -> showScreen(ScreenMode.PROFILE_PICKER)
+            else -> super.onBackPressed()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_WALLPAPER && resultCode == Activity.RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                val dest = launcherPrefs.getCustomWallpaperFile(currentProfile.name)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                launcherPrefs.setWallpaper(currentProfile.name, WallpaperTheme.CUSTOM_PHOTO)
+                applyCurrentWallpaper()
+                refreshHomeDashboard()
+                Toast.makeText(this, "Custom water wallpaper applied!", Toast.LENGTH_SHORT).show()
+            } catch (_: Throwable) {
+                Toast.makeText(this, "Could not load selected image", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showScreen(mode: ScreenMode) {
+        screenMode = mode
+        when (mode) {
+            ScreenMode.PROFILE_PICKER -> {
+                wallpaperView.visibility = View.VISIBLE
+                profilePickerView.visibility = View.VISIBLE
+                homeDashboardView.visibility = View.GONE
+                activeRowRoot.visibility = View.GONE
+                refreshProfilePicker()
+                if (isInForeground) wallpaperView.resumeWallpaper()
+            }
+            ScreenMode.HOME -> {
+                launcherPrefs.markActiveNow()
+                wallpaperView.visibility = View.VISIBLE
+                profilePickerView.visibility = View.GONE
+                homeDashboardView.visibility = View.VISIBLE
+                activeRowRoot.visibility = View.GONE
+                refreshHomeDashboard()
+                if (isInForeground) wallpaperView.resumeWallpaper()
+            }
+            ScreenMode.ACTIVE_ROW -> {
+                launcherPrefs.markActiveNow()
+                wallpaperView.pauseWallpaper()
+                wallpaperView.visibility = View.GONE
+                profilePickerView.visibility = View.GONE
+                homeDashboardView.visibility = View.GONE
+                activeRowRoot.visibility = View.VISIBLE
+            }
+        }
+    }
+
     private fun buildRoot(): View {
-        val outer = FrameLayout(this)
+        val outer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#060E1A"))
+        }
+
+        // Layer 1: Shared full-bleed Scenic Water Wallpaper (for Profile Picker & Home)
+        wallpaperView = ScenicWallpaperView(this)
+        outer.addView(wallpaperView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Layer 2: Wake-Up Profile Picker ("Who's Rowing?")
+        profilePickerView = ProfilePickerView(this).apply {
+            onSelectProfile = { profile ->
+                applyProfile(profile, showToast = false)
+                showScreen(ScreenMode.HOME)
+            }
+            onAddProfile = { showAddProfileDialog(enterHomeOnCreate = true) }
+            onTapTimeoutSetting = { showLoginTimeoutDialog() }
+            visibility = View.GONE
+        }
+        outer.addView(profilePickerView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Layer 3: Projectivy-Style Personal Start Page
+        homeDashboardView = HomeDashboardView(this).apply {
+            onSwitchUser = { showScreen(ScreenMode.PROFILE_PICKER) }
+            onTapDrag = {
+                recordSettingsCard("set_drag")
+                showDragControlDialog()
+            }
+            onTapHr = {
+                recordSettingsCard("set_hr")
+                openHeartRatePickerWithPermission()
+            }
+            onTapStreak = {
+                recordSettingsCard("set_trophies")
+                showHistoryDialog()
+            }
+            onTapPullToStart = {
+                recordSettingsCard("set_pull_to_start")
+                showPullToStartDialog()
+            }
+            visibility = View.GONE
+        }
+        outer.addView(homeDashboardView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Layer 4: Clean, Distraction-Free Active Row Screen
+        activeRowRoot = buildActiveRowView().apply {
+            visibility = View.GONE
+        }
+        outer.addView(activeRowRoot, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Layer 5: Embedded Video Workout Overlay
+        videoPlayerView = VideoWorkoutPlayerView(
+            context = this,
+            onVideoClockUpdate = { sec, playing ->
+                videoPlaybackSec = sec
+                videoIsPlaying = playing
+            },
+            onTapDrag = { showDragControlDialog() },
+            onOpenSmartTube = { vid, sec -> openVideoInSmartTube(vid, sec) },
+            onExitVideo = { closeEmbeddedVideoWorkout() }
+        ).apply { visibility = View.GONE }
+        outer.addView(videoPlayerView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        return outer
+    }
+
+    private fun buildActiveRowView(): LinearLayout {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#060E1A"))
-            setPadding(16, 12, 16, 12)
+            setPadding(16, 10, 16, 12)
         }
 
-        // Top action bar
+        // Streamlined top bar: ← HOME | Profile | Status | View Switcher | Goal | Circuit | Start/Save | SIM | RAW | History
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 10)
+            setPadding(0, 0, 0, 8)
         }
-        val title = TextView(this).apply {
-            text = "ROWDECK"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#38BDF8"))
+
+        val homeBtn = pill("← HOME", Color.parseColor("#1E293B"), Color.parseColor("#38BDF8")) {
+            showScreen(ScreenMode.HOME)
         }
-        topBar.addView(title, wrapEnd(8))
+        topBar.addView(homeBtn, wrapEnd(8))
 
         profileBtn = pill("👤 ${currentProfile.name} ▾", Color.parseColor("#1E293B"), Color.parseColor(currentProfile.accentHex)) {
             showProfileSwitcherDialog()
         }
         topBar.addView(profileBtn, wrapEnd(8))
 
-        statusChip = pill("Connecting /dev/ttyS1...", Color.parseColor("#1E293B"), Color.parseColor("#E2E8F0")) {}
+        statusChip = pill(latestRowerStatus, Color.parseColor("#1E293B"), Color.parseColor("#E2E8F0")) {}
         topBar.addView(statusChip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
 
-        streakChip = pill("🔥 0d • 0m/wk", Color.parseColor("#172554"), Color.parseColor("#FDE047")) {
+        rocketBtn = pill("🚀", Color.parseColor("#0284C7"), Color.WHITE) {
+            launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_rocket")
+            selectViewMode(0)
+        }
+        topBar.addView(rocketBtn, wrapEnd(4))
+
+        waterBtn = pill("🌊", Color.parseColor("#1E293B"), Color.parseColor("#CBD5E1")) {
+            launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_water")
+            selectViewMode(1)
+        }
+        topBar.addView(waterBtn, wrapEnd(4))
+
+        chaseBtn = pill("🛸", Color.parseColor("#1E293B"), Color.parseColor("#FDBA74")) {
+            launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_fighter")
+            selectViewMode(2)
+        }
+        topBar.addView(chaseBtn, wrapEnd(8))
+
+        streakChip = pill("🔥 0d", Color.parseColor("#172554"), Color.parseColor("#FDE047")) {
             showHistoryDialog()
         }
-        topBar.addView(streakChip, wrapEnd(8))
+        topBar.addView(streakChip, wrapEnd(6))
 
         goalBtn = pill("GOAL: 2,000 m ▾", Color.parseColor("#0F766E"), Color.WHITE) { showGoalPicker() }
-        topBar.addView(goalBtn, wrapEnd(8))
+        topBar.addView(goalBtn, wrapEnd(6))
 
         circuitBtn = pill("CIRCUIT ▾", Color.parseColor("#4C1D95"), Color.WHITE) { showCircuitPicker() }
-        topBar.addView(circuitBtn, wrapEnd(8))
+        topBar.addView(circuitBtn, wrapEnd(6))
 
         startStopBtn = pill("START ROW", Color.parseColor("#0284C7"), Color.WHITE) { toggleRow() }
-        topBar.addView(startStopBtn, wrapEnd(8))
+        topBar.addView(startStopBtn, wrapEnd(6))
 
-        val histBtn = pill("HISTORY", Color.parseColor("#334155"), Color.WHITE) { showHistoryDialog() }
-        topBar.addView(histBtn)
+        simBtn = pill("SIM", Color.parseColor("#334155"), Color.WHITE) { toggleSim() }
+        topBar.addView(simBtn, wrapEnd(4))
+
+        val rawBtn = pill("RAW", Color.parseColor("#334155"), Color.WHITE) { toggleRaw() }
+        topBar.addView(rawBtn)
 
         root.addView(topBar)
 
@@ -426,7 +718,7 @@ class MainActivity : AppCompatActivity() {
         // Metrics strip
         val metricsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 10)
+            setPadding(0, 0, 0, 8)
         }
         val clockPair = addMetricCardWithLabel(metricsRow, "TIME", "00:00", "#FFFFFF")
         metricClockLabel = clockPair.first
@@ -445,7 +737,7 @@ class MainActivity : AppCompatActivity() {
         metricHr = hrPair.second
         root.addView(metricsRow)
 
-        // Collapsible Circuit / Interval Trainer cue strip (visible only when a Circuit is selected)
+        // Collapsible Circuit / Interval Trainer cue strip
         intervalStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -508,7 +800,7 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = 8 })
 
-        // Main race canvas (Vertical Rockets default)
+        // Full-bleed race canvas (no bottom app bar clutter!)
         val canvasWrap = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#0B192C"))
@@ -549,98 +841,467 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             0,
             1f
-        ).apply { bottomMargin = 10 })
+        ))
 
-        // Organized bottom bar: View Modes (left) | Streaming Apps + Ghost HUD (middle) | Utilities (right)
-        val appsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        return root
+    }
+
+    private fun refreshProfilePicker() {
+        val profiles = profileStore.getProfiles()
+        val withStats = profiles.map { p -> p to db.getProfileStats(p.name) }
+        profilePickerView.refresh(
+            profilesWithStats = withStats,
+            activeProfileName = currentProfile.name,
+            timeoutLabel = launcherPrefs.getLoginTimeoutLabel()
+        )
+        profilePickerView.updateStatus(latestRowerStatus)
+    }
+
+    private fun refreshHomeDashboard() {
+        val name = currentProfile.name
+        val stats = db.getProfileStats(name)
+        val displayDrag = if (lastDrag > 0.0) lastDrag.toInt() else manualTargetDrag
+        val pullToStart = launcherPrefs.getPullToStart(name)
+        val wallpaper = launcherPrefs.getWallpaper(name)
+        val hr = LiveTelemetryBus.heartRate.value
+
+        homeDashboardView.updateHeader(currentProfile, stats, pullToStart, displayDrag)
+        homeDashboardView.updateLiveStatus(latestRowerStatus, displayDrag, hr)
+
+        // Row 1: Workouts & Circuits
+        val workoutCards = mutableListOf(
+            HomeCardItem(
+                id = "wk_quick_2k",
+                icon = "🏁",
+                title = "Quick Row 2,000 m",
+                subtitle = "Classic 2K race against your ghost",
+                accentHex = "#10B981"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_WORKOUTS, "wk_quick_2k")
+                applyGoal(RowGoal.DEFAULT, clearCircuit = true)
+                launchPreferredGameFromWorkout()
+            },
+            HomeCardItem(
+                id = "wk_just_row",
+                icon = "🌊",
+                title = "Just Row Scenic",
+                subtitle = "Open pace + Maligne Lake video",
+                accentHex = "#06B6D4"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_WORKOUTS, "wk_just_row")
+                val openGoal = RowGoal.PRESETS.firstOrNull { it.type == RowGoal.GoalType.OPEN } ?: RowGoal.DEFAULT
+                applyGoal(openGoal, clearCircuit = true)
+                if (!engine.isRacing) toggleRow()
+                openVideoInSmartTube(JUST_ROW_SCENIC_VIDEO_ID, JUST_ROW_SCENIC_START_SEC)
+            },
+            HomeCardItem(
+                id = "wk_goal_picker",
+                icon = "🎯",
+                title = "Choose Goal",
+                subtitle = "Current: ${activeGoal.label}",
+                accentHex = "#0F766E"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_WORKOUTS, "wk_goal_picker")
+                showGoalPicker(openActiveRowOnSelect = true)
+            }
+        )
+        for (workout in IntervalWorkout.PRESETS) {
+            val cardId = "wk_${workout.id}"
+            workoutCards.add(
+                HomeCardItem(
+                    id = cardId,
+                    icon = if (workout.hasVideo) "🎬" else "⚡",
+                    title = "${workout.name} (${workout.totalMinutesLabel})",
+                    subtitle = workout.subtitle,
+                    accentHex = if (workout.hasVideo) "#38BDF8" else "#F97316"
+                ) {
+                    launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_WORKOUTS, cardId)
+                    applyCircuit(workout)
+                    if (workout.hasVideo) {
+                        if (!engine.isRacing) toggleRow()
+                        circuitWallClockStartMs = System.currentTimeMillis()
+                        lastIntervalPhaseIdx = -1
+                        openVideoInSmartTube(workout.videoId!!, workout.videoStartSec)
+                    } else {
+                        circuitWallClockStartMs = 0L
+                        launchPreferredGameFromWorkout()
+                    }
+                }
+            )
         }
-        val viewLabel = TextView(this).apply {
-            text = "VIEW:"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#94A3B8"))
-        }
-        appsRow.addView(viewLabel, wrapEnd(8))
+        val sortedWorkouts = launcherPrefs.sortRowByRecent(name, LauncherPrefs.ROW_WORKOUTS, workoutCards) { it.id }
 
-        rocketBtn = pill("🚀 ROCKET", Color.parseColor("#0284C7"), Color.WHITE) { selectViewMode(0) }
-        appsRow.addView(rocketBtn, wrapEnd(6))
+        // Row 2: Rowing Games
+        val gameCards = listOf(
+            HomeCardItem(
+                id = "game_fighter",
+                icon = "🛸",
+                title = "Rocket Fighter Chase",
+                subtitle = "3D sky islands, lasers & power-ups",
+                accentHex = "#F97316"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_GAMES, "game_fighter")
+                launchGameView(2, autoStart = false)
+            },
+            HomeCardItem(
+                id = "game_rocket",
+                icon = "🚀",
+                title = "Vertical Rocket Race",
+                subtitle = "Ghost pacer boosters vs your bests",
+                accentHex = "#38BDF8"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_GAMES, "game_rocket")
+                launchGameView(0, autoStart = false)
+            },
+            HomeCardItem(
+                id = "game_water",
+                icon = "🌊",
+                title = "Scenic Water Pace",
+                subtitle = "Calm water lanes & live pace splits",
+                accentHex = "#06B6D4"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_GAMES, "game_water")
+                launchGameView(1, autoStart = false)
+            }
+        )
+        val sortedGames = launcherPrefs.sortRowByRecent(name, LauncherPrefs.ROW_GAMES, gameCards) { it.id }
 
-        waterBtn = pill("🌊 WATER", Color.parseColor("#1E293B"), Color.parseColor("#CBD5E1")) { selectViewMode(1) }
-        appsRow.addView(waterBtn, wrapEnd(6))
-
-        chaseBtn = pill("🛸 FIGHTER", Color.parseColor("#1E293B"), Color.parseColor("#FDBA74")) { selectViewMode(2) }
-        appsRow.addView(chaseBtn, wrapEnd(14))
-
-        val appsLabel = TextView(this).apply {
-            text = "APPS (+ HUD):"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#94A3B8"))
-        }
-        appsRow.addView(appsLabel, wrapEnd(8))
-
+        // Row 3: Streaming Apps (+ Ghost HUD)
         val candidates = listOf(
-            "Netflix" to "com.netflix.mediaclient",
-            "Prime" to "com.amazon.avod.thirdpartyclient",
-            "Disney+" to "com.disney.disneyplus",
-            "Paramount+" to "com.cbs.app",
-            "Brave" to "com.brave.browser",
-            "YouTube" to "com.google.android.youtube",
-            "SmartTube" to "org.smarttube.stable",
-            "SmartTube" to "org.smarttube.beta",
-            "SmartTube" to "com.teamsmart.videomanager.tv",
-            "SmartTube" to "com.liskovsoft.smarttubetv.beta",
-            "NewPipe" to "org.schabi.newpipe",
-            "Plex" to "com.plexapp.android",
-            "Catch" to "app.catchrower.catch"
+            AppCandidate("Netflix", "com.netflix.mediaclient", "🎬", "#E50914", "Full-screen + Ghost HUD"),
+            AppCandidate("Prime Video", "com.amazon.avod.thirdpartyclient", "📺", "#00A8E1", "Full-screen + Ghost HUD"),
+            AppCandidate("Disney+", "com.disney.disneyplus", "✨", "#2563EB", "Full-screen + Ghost HUD"),
+            AppCandidate("Paramount+", "com.cbs.app", "⛰️", "#0284C7", "Full-screen + Ghost HUD"),
+            AppCandidate("SmartTube", "org.smarttube.stable", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("SmartTube", "org.smarttube.beta", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("SmartTube", "com.teamsmart.videomanager.tv", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("SmartTube", "com.liskovsoft.smarttubetv.beta", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("YouTube", "com.google.android.youtube", "▶️", "#DC2626", "Full-screen + Ghost HUD"),
+            AppCandidate("NewPipe", "org.schabi.newpipe", "📹", "#DC2626", "Full-screen + Ghost HUD"),
+            AppCandidate("Plex", "com.plexapp.android", "🎞️", "#F59E0B", "Full-screen + Ghost HUD"),
+            AppCandidate("Brave", "com.brave.browser", "🦁", "#F97316", "Browser + Ghost HUD"),
+            AppCandidate("Catch", "app.catchrower.catch", "🚣", "#10B981", "Launch Catch Rower app")
         )
         val addedLabels = mutableSetOf<String>()
-        for ((label, pkg) in candidates) {
-            if (label in addedLabels) continue
-            val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
-                ?: packageManager.getLeanbackLaunchIntentForPackage(pkg)
+        val appCards = mutableListOf<HomeCardItem>()
+        for (c in candidates) {
+            if (c.label in addedLabels) continue
+            val launchIntent = packageManager.getLaunchIntentForPackage(c.pkg)
+                ?: packageManager.getLeanbackLaunchIntentForPackage(c.pkg)
             if (launchIntent != null) {
-                addedLabels.add(label)
-                val btn = pill(label, Color.parseColor("#1E293B"), Color.parseColor("#38BDF8")) {
-                    launchAppFullScreen(label, pkg)
-                }
-                appsRow.addView(btn, wrapEnd(8))
+                addedLabels.add(c.label)
+                val appId = "app_${c.label.lowercase().replace(" ", "_")}"
+                appCards.add(
+                    HomeCardItem(
+                        id = appId,
+                        icon = c.icon,
+                        title = c.label,
+                        subtitle = c.desc,
+                        accentHex = c.accentHex
+                    ) {
+                        launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_APPS, appId)
+                        launchAppFullScreen(c.label, c.pkg)
+                    }
+                )
             }
         }
+        val sortedApps = launcherPrefs.sortRowByRecent(name, LauncherPrefs.ROW_APPS, appCards) { it.id }
 
-        appsRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-
-        simBtn = pill("SIM: OFF", Color.parseColor("#334155"), Color.WHITE) { toggleSim() }
-        appsRow.addView(simBtn, wrapEnd(6))
-
-        val rawBtn = pill("RAW", Color.parseColor("#334155"), Color.WHITE) { toggleRaw() }
-        appsRow.addView(rawBtn)
-
-        root.addView(appsRow)
-
-        outer.addView(root, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        videoPlayerView = VideoWorkoutPlayerView(
-            context = this,
-            onVideoClockUpdate = { sec, playing ->
-                videoPlaybackSec = sec
-                videoIsPlaying = playing
+        // Row 4: Rower & Settings
+        val hrSub = when {
+            hr.bpm > 0 -> "${hr.deviceName} (${hr.bpm} bpm)"
+            hr.connected -> "${hr.deviceName} connected"
+            else -> "Pair Apple Watch or BLE strap"
+        }
+        val settingsCards = listOf(
+            HomeCardItem(
+                id = "set_wallpaper",
+                icon = "🖼️",
+                title = "Water Wallpaper",
+                subtitle = wallpaper.title,
+                accentHex = "#06B6D4"
+            ) {
+                recordSettingsCard("set_wallpaper")
+                showWallpaperPickerDialog()
             },
-            onTapDrag = { showDragControlDialog() },
-            onOpenSmartTube = { vid, sec -> openVideoInSmartTube(vid, sec) },
-            onExitVideo = { closeEmbeddedVideoWorkout() }
-        ).apply { visibility = View.GONE }
-        outer.addView(videoPlayerView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
+            HomeCardItem(
+                id = "set_pull_to_start",
+                icon = "⚡",
+                title = "Pull-to-Start",
+                subtitle = pullToStart.label,
+                accentHex = "#10B981"
+            ) {
+                recordSettingsCard("set_pull_to_start")
+                showPullToStartDialog()
+            },
+            HomeCardItem(
+                id = "set_login_timeout",
+                icon = "⏱️",
+                title = "Wake-Up Login",
+                subtitle = launcherPrefs.getLoginTimeoutLabel(),
+                accentHex = "#8B5CF6"
+            ) {
+                recordSettingsCard("set_login_timeout")
+                showLoginTimeoutDialog()
+            },
+            HomeCardItem(
+                id = "set_drag",
+                icon = "🎚️",
+                title = "Drag / Resistance",
+                subtitle = "Current: $displayDrag ${dragFeelLabel(displayDrag)}",
+                accentHex = "#38BDF8"
+            ) {
+                recordSettingsCard("set_drag")
+                showDragControlDialog()
+            },
+            HomeCardItem(
+                id = "set_hr",
+                icon = "❤️",
+                title = "Heart Rate (BLE)",
+                subtitle = hrSub,
+                accentHex = "#F43F5E"
+            ) {
+                recordSettingsCard("set_hr")
+                openHeartRatePickerWithPermission()
+            },
+            HomeCardItem(
+                id = "set_trophies",
+                icon = "🏆",
+                title = "Trophy Shelf & Board",
+                subtitle = "${stats.totalRows} rows • 🔥 ${stats.streakDays}d streak",
+                accentHex = "#F59E0B"
+            ) {
+                recordSettingsCard("set_trophies")
+                showHistoryDialog()
+            },
+            HomeCardItem(
+                id = "set_profiles",
+                icon = "👥",
+                title = "Manage Profiles",
+                subtitle = "Switch, rename, or add rowers",
+                accentHex = "#38BDF8"
+            ) {
+                recordSettingsCard("set_profiles")
+                showProfileSwitcherDialog()
+            },
+            HomeCardItem(
+                id = "set_sim",
+                icon = "🧪",
+                title = "Simulator Mode",
+                subtitle = "Test games without rowing",
+                accentHex = "#0F766E"
+            ) {
+                recordSettingsCard("set_sim")
+                launchPreferredGameFromWorkout()
+                if (!simEnabled) toggleSim()
+            },
+            HomeCardItem(
+                id = "set_raw",
+                icon = "📟",
+                title = "Raw Serial Debug",
+                subtitle = "Inspect live /dev/ttyS1 feed",
+                accentHex = "#64748B"
+            ) {
+                recordSettingsCard("set_raw")
+                if (!showRaw) toggleRaw()
+                launchPreferredGameFromWorkout()
+            }
+        )
+        val sortedSettings = launcherPrefs.sortRowByRecent(name, LauncherPrefs.ROW_SETTINGS, settingsCards) { it.id }
 
-        return outer
+        homeDashboardView.renderRows(
+            listOf(
+                HomeDashboardView.RowSpec(
+                    title = "Workouts & Circuits",
+                    items = sortedWorkouts,
+                    lastUsedId = launcherPrefs.getLastUsedCardId(name, LauncherPrefs.ROW_WORKOUTS)
+                ),
+                HomeDashboardView.RowSpec(
+                    title = "Rowing Games",
+                    items = sortedGames,
+                    lastUsedId = launcherPrefs.getLastUsedCardId(name, LauncherPrefs.ROW_GAMES)
+                ),
+                HomeDashboardView.RowSpec(
+                    title = "Streaming Apps (+ Ghost HUD)",
+                    items = sortedApps,
+                    lastUsedId = launcherPrefs.getLastUsedCardId(name, LauncherPrefs.ROW_APPS)
+                ),
+                HomeDashboardView.RowSpec(
+                    title = "Rower & Settings",
+                    items = sortedSettings,
+                    lastUsedId = launcherPrefs.getLastUsedCardId(name, LauncherPrefs.ROW_SETTINGS)
+                )
+            )
+        )
+    }
+
+    private fun recordSettingsCard(cardId: String) {
+        launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_SETTINGS, cardId)
+    }
+
+    private fun resolvePullToStartMode(mode: PullToStartMode): Int = when (mode) {
+        PullToStartMode.FIGHTER -> 2
+        PullToStartMode.ROCKET -> 0
+        PullToStartMode.WATER -> 1
+        PullToStartMode.LAST_USED, PullToStartMode.OFF -> {
+            when (launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)) {
+                "game_fighter" -> 2
+                "game_water" -> 1
+                else -> 0
+            }
+        }
+    }
+
+    private fun launchPreferredGameFromWorkout() {
+        val lastGame = launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)
+        val mode = when (lastGame) {
+            "game_fighter" -> 2
+            "game_water" -> 1
+            else -> 0
+        }
+        launchGameView(mode, autoStart = false)
+    }
+
+    private fun launchGameView(viewMode: Int, autoStart: Boolean) {
+        selectViewMode(viewMode)
+        showScreen(ScreenMode.ACTIVE_ROW)
+        if (autoStart && !engine.isRacing) {
+            toggleRow()
+        }
+    }
+
+    private fun applyCurrentWallpaper() {
+        val theme = launcherPrefs.getWallpaper(currentProfile.name)
+        val customFile = if (theme == WallpaperTheme.CUSTOM_PHOTO) {
+            launcherPrefs.getCustomWallpaperFile(currentProfile.name)
+        } else {
+            null
+        }
+        wallpaperView.setTheme(theme, customFile)
+    }
+
+    private fun showWallpaperPickerDialog() {
+        val name = currentProfile.name
+        val current = launcherPrefs.getWallpaper(name)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 16, 24, 14)
+        }
+
+        val intro = TextView(this).apply {
+            text = "Choose a live-animated water scene for $name's start page, or import your own photo."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, 12)
+        }
+        container.addView(intro)
+
+        var dialog: AlertDialog? = null
+        val builtIns = WallpaperTheme.values().filter { it != WallpaperTheme.CUSTOM_PHOTO }
+        for (theme in builtIns) {
+            val isSelected = theme == current
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(16, 12, 16, 12)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (isSelected) "#162844" else "#0F172A"))
+                    cornerRadius = 12f
+                    setStroke(2, Color.parseColor(if (isSelected) theme.accentHex else "#1E3A5F"))
+                }
+                setOnClickListener {
+                    launcherPrefs.setWallpaper(name, theme)
+                    applyCurrentWallpaper()
+                    refreshHomeDashboard()
+                    dialog?.dismiss()
+                }
+            }
+            val title = TextView(this).apply {
+                text = if (isSelected) "✓  ${theme.title}" else "    ${theme.title}"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            }
+            val sub = TextView(this).apply {
+                text = theme.subtitle
+                textSize = 12f
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(0, 2, 0, 0)
+            }
+            card.addView(title)
+            card.addView(sub)
+            container.addView(card, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 8 })
+        }
+
+        val customBtn = pill("📷 Choose Custom Photo from Storage", Color.parseColor("#0F766E"), Color.WHITE) {
+            dialog?.dismiss()
+            val pickIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+            }
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(pickIntent, REQ_PICK_WALLPAPER)
+            } catch (_: Throwable) {
+                Toast.makeText(this, "No image picker available on device", Toast.LENGTH_LONG).show()
+            }
+        }
+        container.addView(customBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = 6 })
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Water Wallpaper ($name)")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showPullToStartDialog() {
+        val name = currentProfile.name
+        val modes = PullToStartMode.values()
+        val current = launcherPrefs.getPullToStart(name)
+        val checkedIdx = modes.indexOf(current).coerceAtLeast(0)
+        val labels = modes.map { it.label }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Pull-to-Start ($name)")
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val chosen = modes[which]
+                launcherPrefs.setPullToStart(name, chosen)
+                refreshHomeDashboard()
+                Toast.makeText(this, "Pull-to-Start: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showLoginTimeoutDialog() {
+        val options = LauncherPrefs.TIMEOUT_OPTIONS
+        val currentMin = launcherPrefs.getLoginTimeoutMinutes()
+        val checkedIdx = options.indexOfFirst { it.first == currentMin }.let { if (it >= 0) it else 3 }
+        val labels = options.map { it.second }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Wake-Up Profile Picker Timeout")
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val (mins, label) = options[which]
+                launcherPrefs.setLoginTimeoutMinutes(mins)
+                if (screenMode == ScreenMode.PROFILE_PICKER) {
+                    refreshProfilePicker()
+                } else if (screenMode == ScreenMode.HOME) {
+                    refreshHomeDashboard()
+                }
+                Toast.makeText(this, "Login screen: $label", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun applyProfile(profile: FamilyProfile, showToast: Boolean = true) {
@@ -652,7 +1313,13 @@ class MainActivity : AppCompatActivity() {
         serial.setProfile(profile.name)
         engine.reloadGhosts(profile.name)
         chaseView.setProfile(profile.name)
+        applyCurrentWallpaper()
         refreshStreakChip()
+        if (screenMode == ScreenMode.HOME) {
+            refreshHomeDashboard()
+        } else if (screenMode == ScreenMode.PROFILE_PICKER) {
+            refreshProfilePicker()
+        }
         if (showToast) {
             Toast.makeText(this, "Switched to ${profile.name}", Toast.LENGTH_SHORT).show()
         }
@@ -733,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         dialog = AlertDialog.Builder(this)
             .setTitle("Who's Rowing?")
             .setView(ScrollView(this).apply { addView(container) })
-            .setNeutralButton("+ Add Profile") { _, _ -> showAddProfileDialog() }
+            .setNeutralButton("+ Add Profile") { _, _ -> showAddProfileDialog(enterHomeOnCreate = false) }
             .setPositiveButton("Close", null)
             .show()
     }
@@ -791,7 +1458,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showAddProfileDialog() {
+    private fun showAddProfileDialog(enterHomeOnCreate: Boolean = false) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 16, 28, 8)
@@ -813,7 +1480,10 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Add") { _, _ ->
                 val created = profileStore.addProfile(input.text.toString(), optInCheck.isChecked)
                 if (created != null) {
-                    applyProfile(created)
+                    applyProfile(created, showToast = !enterHomeOnCreate)
+                    if (enterHomeOnCreate) {
+                        showScreen(ScreenMode.HOME)
+                    }
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -843,7 +1513,7 @@ class MainActivity : AppCompatActivity() {
 
         if (ranked.isEmpty()) {
             val empty = TextView(this).apply {
-                text = "No profiles opted in yet. Tap your name in the top bar to turn Board ON."
+                text = "No profiles opted in yet. Open Manage Profiles to turn Board ON."
                 textSize = 14f
                 setTextColor(Color.parseColor("#CBD5E1"))
                 gravity = Gravity.CENTER
@@ -1097,6 +1767,7 @@ class MainActivity : AppCompatActivity() {
                     setStroke(2, Color.parseColor(if (activeCircuit?.id == workout.id) "#F97316" else "#1E3A5F"))
                 }
                 setOnClickListener {
+                    launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_WORKOUTS, "wk_${workout.id}")
                     applyCircuit(workout)
                     dialog?.dismiss()
                     if (workout.hasVideo) {
@@ -1232,7 +1903,7 @@ class MainActivity : AppCompatActivity() {
         rocketView.setGoalHeader(header)
     }
 
-    private fun showGoalPicker() {
+    private fun showGoalPicker(openActiveRowOnSelect: Boolean = false) {
         val labels = RowGoal.PRESETS.map { g ->
             when (g.type) {
                 RowGoal.GoalType.DISTANCE -> "🏁 Distance: ${g.label}"
@@ -1250,6 +1921,9 @@ class MainActivity : AppCompatActivity() {
                     if (!engine.isRacing) toggleRow()
                     openVideoInSmartTube(JUST_ROW_SCENIC_VIDEO_ID, JUST_ROW_SCENIC_START_SEC)
                 } else {
+                    if (openActiveRowOnSelect) {
+                        launchPreferredGameFromWorkout()
+                    }
                     Toast.makeText(this, "Goal set: ${activeGoal.label}", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -1324,10 +1998,14 @@ class MainActivity : AppCompatActivity() {
         (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#0284C7"))
         if (simEnabled) {
             simEnabled = false
-            simBtn.text = "SIM: OFF"
+            simBtn.text = "SIM"
             (simBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#334155"))
         }
+        launcherPrefs.markActiveNow()
         refreshStreakChip()
+        if (screenMode == ScreenMode.HOME) {
+            refreshHomeDashboard()
+        }
         if (summary != null && summary.distanceMeters >= 5.0) {
             if (isInForeground) {
                 showMissionSummaryDialog(summary)
@@ -1478,7 +2156,7 @@ class MainActivity : AppCompatActivity() {
                 (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B45309"))
             }
         }
-        simBtn.text = if (simEnabled) "SIM: ON" else "SIM: OFF"
+        simBtn.text = if (simEnabled) "SIM ON" else "SIM"
         (simBtn.background as? GradientDrawable)?.setColor(
             Color.parseColor(if (simEnabled) "#0F766E" else "#334155")
         )
@@ -1500,7 +2178,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(24, 16, 24, 16)
         }
 
-        // Lifetime Trophy Shelf summary header
         val shelfHeader = TextView(this).apply {
             text = "🏆 ${stats.totalRows} Rows  •  %.0f m Total  •  Best %s  •  Max %.0f m  •  🔥 ${stats.streakDays}d".format(
                 stats.lifetimeMeters,
@@ -1557,6 +2234,7 @@ class MainActivity : AppCompatActivity() {
                     db.deleteSession(s.id)
                     engine.reloadGhosts(name)
                     refreshStreakChip()
+                    if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
                     dialog?.dismiss()
                     showHistoryDialog()
                 }
@@ -1573,6 +2251,7 @@ class MainActivity : AppCompatActivity() {
                 db.clearAllSessions(name)
                 engine.reloadGhosts(name)
                 refreshStreakChip()
+                if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
             }
             .setPositiveButton("Close", null)
             .show()
@@ -1696,7 +2375,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog = builder.create()
-        dialog.setOnDismissListener { hrClient.stopScan() }
+        dialog.setOnDismissListener {
+            hrClient.stopScan()
+            if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+        }
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
             startHrScan()
@@ -1804,7 +2486,9 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Rower Drag / Resistance")
             .setView(container)
-            .setPositiveButton("Done", null)
+            .setPositiveButton("Done") { _, _ ->
+                if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+            }
             .show()
     }
 
@@ -1893,6 +2577,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val REQ_BLE_PERMS = 4091
+        private const val REQ_PICK_WALLPAPER = 4092
         private const val JUST_ROW_SCENIC_VIDEO_ID = "65PgS5EWgyY"
         private const val JUST_ROW_SCENIC_START_SEC = 10
     }
