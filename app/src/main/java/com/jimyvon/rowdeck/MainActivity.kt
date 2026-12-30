@@ -93,7 +93,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var metricClock: TextView
     private lateinit var metricClockLabel: TextView
     private lateinit var startStopBtn: TextView
-    private lateinit var modeBtn: TextView
+    private lateinit var rocketBtn: TextView
+    private lateinit var waterBtn: TextView
     private lateinit var chaseBtn: TextView
     private lateinit var simBtn: TextView
 
@@ -402,18 +403,6 @@ class MainActivity : AppCompatActivity() {
         startStopBtn = pill("START ROW", Color.parseColor("#0284C7"), Color.WHITE) { toggleRow() }
         topBar.addView(startStopBtn, wrapEnd(8))
 
-        modeBtn = pill("WATER", Color.parseColor("#334155"), Color.WHITE) { toggleRaceView() }
-        topBar.addView(modeBtn, wrapEnd(8))
-
-        chaseBtn = pill("🦈 CHASE", Color.parseColor("#1E3A5F"), Color.parseColor("#38BDF8")) { toggleChaseMode() }
-        topBar.addView(chaseBtn, wrapEnd(8))
-
-        simBtn = pill("SIM: OFF", Color.parseColor("#334155"), Color.WHITE) { toggleSim() }
-        topBar.addView(simBtn, wrapEnd(8))
-
-        val rawBtn = pill("RAW", Color.parseColor("#334155"), Color.WHITE) { toggleRaw() }
-        topBar.addView(rawBtn, wrapEnd(8))
-
         val histBtn = pill("HISTORY", Color.parseColor("#334155"), Color.WHITE) { showHistoryDialog() }
         topBar.addView(histBtn)
 
@@ -526,7 +515,6 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = 16f
                 setStroke(2, Color.parseColor("#1E3A5F"))
             }
-            clipToOutline = true
         }
         waterView = ScenicWaterView(this)
         rocketView = VerticalRocketView(this)
@@ -563,18 +551,35 @@ class MainActivity : AppCompatActivity() {
             1f
         ).apply { bottomMargin = 10 })
 
-        // Full-screen streaming app launcher bar (with automatic Ghost Rocket HUD overlay!)
+        // Organized bottom bar: View Modes (left) | Streaming Apps + Ghost HUD (middle) | Utilities (right)
         val appsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val appsLabel = TextView(this).apply {
-            text = "LAUNCH FULL-SCREEN (+ GHOST HUD):"
+        val viewLabel = TextView(this).apply {
+            text = "VIEW:"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#94A3B8"))
         }
-        appsRow.addView(appsLabel, wrapEnd(10))
+        appsRow.addView(viewLabel, wrapEnd(8))
+
+        rocketBtn = pill("🚀 ROCKET", Color.parseColor("#0284C7"), Color.WHITE) { selectViewMode(0) }
+        appsRow.addView(rocketBtn, wrapEnd(6))
+
+        waterBtn = pill("🌊 WATER", Color.parseColor("#1E293B"), Color.parseColor("#CBD5E1")) { selectViewMode(1) }
+        appsRow.addView(waterBtn, wrapEnd(6))
+
+        chaseBtn = pill("🦈 CHASE", Color.parseColor("#1E293B"), Color.parseColor("#5EEAD4")) { selectViewMode(2) }
+        appsRow.addView(chaseBtn, wrapEnd(14))
+
+        val appsLabel = TextView(this).apply {
+            text = "APPS (+ HUD):"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        appsRow.addView(appsLabel, wrapEnd(8))
 
         val candidates = listOf(
             "Netflix" to "com.netflix.mediaclient",
@@ -604,6 +609,15 @@ class MainActivity : AppCompatActivity() {
                 appsRow.addView(btn, wrapEnd(8))
             }
         }
+
+        appsRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+        simBtn = pill("SIM: OFF", Color.parseColor("#334155"), Color.WHITE) { toggleSim() }
+        appsRow.addView(simBtn, wrapEnd(6))
+
+        val rawBtn = pill("RAW", Color.parseColor("#334155"), Color.WHITE) { toggleRaw() }
+        appsRow.addView(rawBtn)
+
         root.addView(appsRow)
 
         outer.addView(root, FrameLayout.LayoutParams(
@@ -1415,36 +1429,41 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun toggleRaceView() {
-        if (chaseMode) {
-            chaseMode = false
-            chaseView.visibility = View.GONE
-            (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#1E3A5F"))
-            if (activeCircuit == null) serial.setDrag(manualTargetDrag)
-        } else {
-            verticalMode = !verticalMode
+    private fun selectViewMode(mode: Int) {
+        val wasChase = chaseMode
+        when (mode) {
+            0 -> {
+                chaseMode = false
+                verticalMode = true
+                rocketView.visibility = View.VISIBLE
+                waterView.visibility = View.GONE
+                chaseView.visibility = View.GONE
+            }
+            1 -> {
+                chaseMode = false
+                verticalMode = false
+                rocketView.visibility = View.GONE
+                waterView.visibility = View.VISIBLE
+                chaseView.visibility = View.GONE
+            }
+            2 -> {
+                chaseMode = true
+                rocketView.visibility = View.GONE
+                waterView.visibility = View.GONE
+                chaseView.visibility = View.VISIBLE
+                chaseView.setProfile(currentProfile.name)
+                chaseView.resetRun()
+            }
         }
-        waterView.visibility = if (verticalMode) View.GONE else View.VISIBLE
-        rocketView.visibility = if (verticalMode) View.VISIBLE else View.GONE
-        modeBtn.text = if (verticalMode) "WATER" else "ROCKET"
-    }
-
-    private fun toggleChaseMode() {
-        chaseMode = !chaseMode
-        if (chaseMode) {
-            waterView.visibility = View.GONE
-            rocketView.visibility = View.GONE
-            chaseView.visibility = View.VISIBLE
-            chaseView.setProfile(currentProfile.name)
-            chaseView.resetRun()
-            (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B91C1C"))
-        } else {
-            chaseView.visibility = View.GONE
-            waterView.visibility = if (verticalMode) View.GONE else View.VISIBLE
-            rocketView.visibility = if (verticalMode) View.VISIBLE else View.GONE
-            (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#1E3A5F"))
-            if (activeCircuit == null) serial.setDrag(manualTargetDrag)
+        if (wasChase && !chaseMode && activeCircuit == null) {
+            serial.setDrag(manualTargetDrag)
         }
+        (rocketBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 0) "#0284C7" else "#1E293B"))
+        rocketBtn.setTextColor(Color.parseColor(if (mode == 0) "#FFFFFF" else "#CBD5E1"))
+        (waterBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 1) "#0284C7" else "#1E293B"))
+        waterBtn.setTextColor(Color.parseColor(if (mode == 1) "#FFFFFF" else "#CBD5E1"))
+        (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 2) "#0F766E" else "#1E293B"))
+        chaseBtn.setTextColor(Color.parseColor(if (mode == 2) "#FFFFFF" else "#5EEAD4"))
     }
 
     private fun toggleSim() {
