@@ -1088,13 +1088,19 @@ class MainActivity : AppCompatActivity() {
             if (launchIntent != null) {
                 addedLabels.add(c.label)
                 val appId = "app_${c.label.lowercase().replace(" ", "_")}"
+                val appIcon = try {
+                    packageManager.getApplicationIcon(c.pkg)
+                } catch (_: Throwable) {
+                    null
+                }
                 appCards.add(
                     HomeCardItem(
                         id = appId,
                         icon = c.icon,
                         title = c.label,
                         subtitle = c.desc,
-                        accentHex = c.accentHex
+                        accentHex = c.accentHex,
+                        iconDrawable = appIcon
                     ) {
                         launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_APPS, appId)
                         launchAppFullScreen(c.label, c.pkg)

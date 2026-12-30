@@ -3,6 +3,7 @@ package com.jimyvon.rowdeck.ui
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.AttributeSet
@@ -10,6 +11,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -27,6 +29,7 @@ data class HomeCardItem(
     val title: String,
     val subtitle: String,
     val accentHex: String,
+    val iconDrawable: Drawable? = null,
     val onClick: () -> Unit
 )
 
@@ -244,16 +247,25 @@ class HomeDashboardView @JvmOverloads constructor(
             setOnClickListener { item.onClick() }
         }
 
-        // Top row: icon + optional LAST USED pill
+        // Top row: icon (real app drawable if provided, else emoji) + optional LAST USED pill
         val topRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val iconView = TextView(context).apply {
-            text = item.icon
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+        if (item.iconDrawable != null) {
+            val img = ImageView(context).apply {
+                setImageDrawable(item.iconDrawable)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            topRow.addView(img, LayoutParams(dp(34), dp(34)))
+            topRow.addView(View(context), LayoutParams(0, 1, 1f))
+        } else {
+            val iconView = TextView(context).apply {
+                text = item.icon
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            }
+            topRow.addView(iconView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
-        topRow.addView(iconView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
         if (isLastUsed) {
             val badge = TextView(context).apply {
