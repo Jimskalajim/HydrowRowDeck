@@ -17,13 +17,13 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
   - **🎬 Tech House 60/20 (Video, 20 min)** — 1-tap ad-free SmartTube launch (`0:00`) + 15× (60s Drive / 20s Float) + auto-drag
   - Automatically shifts electromagnetic drag on every phase transition and restores your base drag when the workout ends.
 - **Scenic 1-Tap Just Row (`Maligne Lake`, 60 min):** Choosing **Just Row** under `GOAL` automatically starts your session and launches a 60-minute, no-talking 4K scenic row across Maligne Lake in SmartTube (skipping straight to the water at `0:10`) with your floating Ghost HUD and live heart rate overlaid.
-- **Projectivy-Style Personal Launcher & Wake-Up Profile Picker:** Wakes into a translucent dark-glass **Who's Rowing?** profile picker after configurable idle time (default 30 min) and opens each rower's personal start page with 5 horizontally scrollable, per-user most-recently-used card rows (**Workouts & Circuits**, **Video Workouts (SmartTube)**, **Rowing Games**, **Streaming Apps (+ Ghost HUD)**, and **Rower & Settings**), plus optional per-user **Pull-to-Start**.
-- **Live-Animated Scenic Water Wallpapers:** 5 OpenGL ES 2.0 animated water backdrops (*Alpine Lake Sunrise*, *Turquoise Lagoon*, *Golden Hour River*, *Pacific Sunset Cove*, *Moonlit Midnight Bay*) plus custom photo import from device storage, saved per profile.
+- **Projectivy-Style Personal Launcher & Wake-Up Profile Picker:** Wakes into a translucent dark-glass **Who's Rowing?** profile picker after configurable idle time (default 20 min) and opens each rower's personal start page with 5 horizontally scrollable, per-user most-recently-used card rows (**Workouts & Circuits**, **Video Workouts (SmartTube)**, **Rowing Games**, **Streaming Apps (+ Ghost HUD)**, and **Rower & Settings**), plus optional per-user **Pull-to-Start**.
+- **Static Scenic Water Photographs:** 5 bundled 1080p water photographs (*Alpine Lake Sunrise*, *Turquoise Lagoon*, *Golden Hour River*, *Ocean Sunset Horizon*, *Misty Forest Lake*) plus custom photo import from device storage, saved per profile.
 - **3D Rocket Fighter Chase, Vertical Rocket & Scenic Water Views:** 3D sky-island starship chase with wattage-reactive plasma exhaust, pursuing interceptor squadron, and Mario Kart–style item pickups, alongside Vertical Ghost Rocket and Scenic Water pace modes—plus mid-row award banners and post-row Mission Complete medal summaries.
 - **Bluetooth LE Heart Rate Monitor (`0x180D`) & Apple Watch Support:** Tap **`Heart Rate (BLE)`** to scan and pair any standard BLE heart rate monitor—including **Apple Watch** (via free BLE bridge apps like **HeartCast** or **Echo**), chest straps (Polar, Wahoo, Coospo), armbands, and Garmin Broadcast. Shows live BPM + color-coded HR zones (`Z1`–`Z5`) on both the main dashboard and the floating Ghost HUD, remembers your device for auto-reconnect, and logs Avg/Max HR to workout summaries and history.
-- **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Launch Netflix, Prime Video, Disney+, Paramount+, Brave, or SmartTube full-screen with a floating smoked-glass Ghost Rocket HUD, opacity cycler, live HR + interval readout, and a one-tap **`✕ CLOSE & HOME`** button.
+- **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Launch Netflix, Prime Video, Disney+, Paramount+, Brave, Plex, or SmartTube full-screen (displaying each installed app's real launcher icon at runtime via Android `PackageManager`) with a floating smoked-glass Ghost Rocket HUD, opacity cycler, live HR + interval readout, and a one-tap **`✕ CLOSE & HOME`** button.
 - **Family Profiles & Opt-In Family Board:** Instant profile switching with per-person ghosts, streaks, PRs, Trophy Shelf, and an opt-in 7-day Family Board.
-- **Home Launcher & Smart Idle Sleep:** Registered as `CATEGORY_HOME` (`singleTask`) to boot straight into RowDeck, holding the screen awake only while actively rowing (+30s) so Android's idle sleep timeout turns the panel off cleanly.
+- **Home Launcher & 2-Stage Built-In Screensaver:** Registered as `CATEGORY_HOME` (`singleTask`) to boot straight into RowDeck. After 5 minutes idle, dims into a drifting ambient clock over your water photo; after 20 minutes (adjustable in **Wake-Up Login**), enters a pure black screen (`FLAG_KEEP_SCREEN_ON` released) that wakes straight into the **Who's Rowing?** profile picker.
 
 ## Verified Serial Protocol (`/dev/ttyS1`)
 
@@ -56,6 +56,15 @@ RowDeck automatically initializes `/dev/ttyS1` (`chmod 666`, `921600 8N1 raw`) a
 
 - Requires a rooted Android 10 console with Magisk (`su`) for serial writes (if SELinux blocks direct app writes to `/dev/ttyS1`) and force-stopping streaming apps on return.
 - **Disclaimer:** RowDeck is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by any rowing machine manufacturer. Modifying hardware and sending raw serial commands is at your own risk; RowDeck clamps all drag writes to the `50–300` range.
+
+## Photography Credits
+
+Bundled static water backdrops (`app/src/main/res/drawable-nodpi/wp_*.jpg`) are sourced from Wikimedia Commons Featured Pictures under Creative Commons licenses:
+- **Alpine Lake Sunrise** (`wp_alpine.jpg`) — Sergey Pesterev (CC BY-SA 4.0)
+- **Turquoise Lagoon** (`wp_lagoon.jpg`) — Vyacheslav Argenberg (CC BY 4.0)
+- **Golden Hour River** (`wp_river.jpg`) — Basile Morin (CC BY-SA 4.0)
+- **Ocean Sunset Horizon** (`wp_sunset.jpg`) — Alvesgaspar (CC BY-SA)
+- **Misty Forest Lake** (`wp_mist_lake.jpg`) — Wikimedia Commons Featured Picture (Stow Lake)
 
 ## License
 
