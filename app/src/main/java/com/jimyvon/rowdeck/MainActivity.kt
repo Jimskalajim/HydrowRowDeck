@@ -69,6 +69,7 @@ import com.jimyvon.rowdeck.ui.ProfilePickerView
 import com.jimyvon.rowdeck.ui.ScenicWallpaperView
 import com.jimyvon.rowdeck.ui.ScenicWaterView
 import com.jimyvon.rowdeck.ui.ScreensaverOverlayView
+import com.jimyvon.rowdeck.ui.StrokeCoachView
 import com.jimyvon.rowdeck.ui.StrokeIqSidePanelView
 import com.jimyvon.rowdeck.ui.VerticalRocketView
 import com.jimyvon.rowdeck.ui.VideoWorkoutPlayerView
@@ -120,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var waterView: ScenicWaterView
     private lateinit var chaseView: PredatorChaseView
     private lateinit var auroraView: AuroraChaseView
+    private lateinit var coachView: StrokeCoachView
     private lateinit var profileBtn: TextView
     private lateinit var statusChip: TextView
     private lateinit var streakChip: TextView
@@ -152,6 +154,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var waterBtn: TextView
     private lateinit var chaseBtn: TextView
     private lateinit var auroraBtn: TextView
+    private lateinit var coachBtn: TextView
     private lateinit var iqBtn: TextView
     private lateinit var simBtn: TextView
     private lateinit var activeIqPanel: StrokeIqSidePanelView
@@ -172,6 +175,7 @@ class MainActivity : AppCompatActivity() {
     private var verticalMode = true
     private var chaseMode = false
     private var auroraMode = false
+    private var coachMode = false
     private var isInForeground = false
     private var ghostOverlayActive = false
     private var armedForFirstPull = false
@@ -243,7 +247,7 @@ class MainActivity : AppCompatActivity() {
     private val uiTick = object : Runnable {
         override fun run() {
             val tickMs = when {
-                isInForeground && screenMode == ScreenMode.ACTIVE_ROW && (chaseMode || auroraMode) -> 33L
+                isInForeground && screenMode == ScreenMode.ACTIVE_ROW && (chaseMode || auroraMode || coachMode) -> 33L
                 isInForeground && screenMode == ScreenMode.ACTIVE_ROW -> 100L
                 isInForeground -> 250L
                 else -> 160L
@@ -378,6 +382,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     ScreenMode.ACTIVE_ROW -> {
                         when {
+                            coachMode -> coachView.updateState(state.metrics, iqState, hrAnalytics)
                             auroraMode -> auroraView.updateState(state, displayDrag)
                             chaseMode -> chaseView.updateState(state)
                             verticalMode -> rocketView.updateState(state)
@@ -689,6 +694,9 @@ class MainActivity : AppCompatActivity() {
         if (::auroraView.isInitialized) {
             auroraView.releaseAudio()
         }
+        if (::coachView.isInitialized) {
+            coachView.releaseAudio()
+        }
         MediaGhostOverlayService.hide(this)
         LiveTelemetryBus.onDriveForceSample = null
         handler.removeCallbacks(uiTick)
@@ -926,7 +934,13 @@ class MainActivity : AppCompatActivity() {
             launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_aurora")
             selectViewMode(3)
         }
-        topBar.addView(auroraBtn, wrapEnd(8))
+        topBar.addView(auroraBtn, wrapEnd(4))
+
+        coachBtn = pill("🎓", Color.parseColor("#1E293B"), Color.parseColor("#7DD3FC")) {
+            launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_coach")
+            selectViewMode(4)
+        }
+        topBar.addView(coachBtn, wrapEnd(8))
 
         streakChip = pill("🔥 0d", Color.parseColor("#172554"), Color.parseColor("#FDE047")) {
             showHistoryDialog()
@@ -1121,6 +1135,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        coachView = StrokeCoachView(this)
         canvasWrap.addView(waterView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -1137,10 +1152,15 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        canvasWrap.addView(coachView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
         waterView.visibility = View.GONE
         rocketView.visibility = View.VISIBLE
         chaseView.visibility = View.GONE
         auroraView.visibility = View.GONE
+        coachView.visibility = View.GONE
 
         // Main arena row: full-bleed race canvas + collapsible right-hand Stroke IQ & Pro HR dock
         val arenaRow = LinearLayout(this).apply {
@@ -1276,6 +1296,16 @@ class MainActivity : AppCompatActivity() {
 
         // Row 2: Rowing Games
         val gameCards = listOf(
+            HomeCardItem(
+                id = "game_coach",
+                icon = "🎓",
+                title = "Stroke Coach",
+                subtitle = "Rowing techniques • force curve, 1:2 rhythm & drills",
+                accentHex = "#38BDF8"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_GAMES, "game_coach")
+                launchGameView(4, autoStart = false)
+            },
             HomeCardItem(
                 id = "game_aurora",
                 icon = "🌅",
@@ -1551,6 +1581,7 @@ class MainActivity : AppCompatActivity() {
         PullToStartMode.WATER -> 1
         PullToStartMode.LAST_USED, PullToStartMode.OFF -> {
             when (launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)) {
+                "game_coach" -> 4
                 "game_aurora" -> 3
                 "game_fighter" -> 2
                 "game_water" -> 1
@@ -1562,6 +1593,7 @@ class MainActivity : AppCompatActivity() {
     private fun launchPreferredGameFromWorkout() {
         val lastGame = launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)
         val mode = when (lastGame) {
+            "game_coach" -> 4
             "game_aurora" -> 3
             "game_fighter" -> 2
             "game_water" -> 1
@@ -2633,6 +2665,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(gamesHeader)
 
         val gameChoices = listOf(
+            Triple("🎓  Stroke Coach (Form Lab)", "Giant force curve, big coaching tips & guided drills", 4 to "game_coach"),
             Triple("🌅  Aurora Chase", "Atmospheric side-scroller • evolving craft & HIIT flow", 3 to "game_aurora"),
             Triple("🛸  Rocket Fighter Chase", "3D sky islands, lasers & dynamic drag", 2 to "game_fighter"),
             Triple("🚀  Vertical Rocket Race", "Ghost pacer boosters vs yesterday & average", 0 to "game_rocket"),
@@ -3249,41 +3282,63 @@ class MainActivity : AppCompatActivity() {
             0 -> {
                 chaseMode = false
                 auroraMode = false
+                coachMode = false
                 verticalMode = true
                 rocketView.visibility = View.VISIBLE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.GONE
                 auroraView.visibility = View.GONE
+                coachView.visibility = View.GONE
             }
             1 -> {
                 chaseMode = false
                 auroraMode = false
+                coachMode = false
                 verticalMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.VISIBLE
                 chaseView.visibility = View.GONE
                 auroraView.visibility = View.GONE
+                coachView.visibility = View.GONE
             }
             2 -> {
                 chaseMode = true
                 auroraMode = false
+                coachMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.VISIBLE
                 auroraView.visibility = View.GONE
+                coachView.visibility = View.GONE
                 chaseView.setProfile(currentProfile.name)
                 chaseView.resetRun()
             }
             3 -> {
                 chaseMode = false
                 auroraMode = true
+                coachMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.GONE
                 auroraView.visibility = View.VISIBLE
+                coachView.visibility = View.GONE
                 auroraView.setProfile(currentProfile.name)
                 auroraView.resetRun()
             }
+            4 -> {
+                chaseMode = false
+                auroraMode = false
+                coachMode = true
+                rocketView.visibility = View.GONE
+                waterView.visibility = View.GONE
+                chaseView.visibility = View.GONE
+                auroraView.visibility = View.GONE
+                coachView.visibility = View.VISIBLE
+            }
+        }
+        if (::activeIqPanel.isInitialized) {
+            // Stroke Coach already fills the 22" canvas with giant force curve & live biomechanics
+            activeIqPanel.visibility = if (coachMode) View.GONE else if (showIqPanel) View.VISIBLE else View.GONE
         }
         if (wasDynamicGame && !chaseMode && !auroraMode && activeCircuit == null) {
             serial.setDrag(manualTargetDrag)
@@ -3296,6 +3351,8 @@ class MainActivity : AppCompatActivity() {
         chaseBtn.setTextColor(Color.parseColor(if (mode == 2) "#FFFFFF" else "#FDBA74"))
         (auroraBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 3) "#D97706" else "#1E293B"))
         auroraBtn.setTextColor(Color.parseColor(if (mode == 3) "#FFFFFF" else "#FDE68A"))
+        (coachBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 4) "#0284C7" else "#1E293B"))
+        coachBtn.setTextColor(Color.parseColor(if (mode == 4) "#FFFFFF" else "#7DD3FC"))
     }
 
     private fun toggleIqPanel() {
