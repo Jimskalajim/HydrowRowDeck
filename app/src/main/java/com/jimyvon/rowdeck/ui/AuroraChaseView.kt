@@ -216,6 +216,7 @@ class AuroraChaseView @JvmOverloads constructor(
     private var difficulty = Difficulty.HUNT
     private var dynamicDragEnabled = true
     private var lastRequestedDrag = -1
+    private var lastDragWriteMs = 0L
     private var lastHudUpdateMs = 0L
 
     private val prefs by lazy {
@@ -584,11 +585,15 @@ class AuroraChaseView @JvmOverloads constructor(
 
         if (dynamicDragEnabled) {
             val targetDrag = snap.desiredDrag
-            updateDragBtnStyle(targetDrag)
-            if (lastRequestedDrag < 0 || abs(targetDrag - lastRequestedDrag) >= 4) {
+            val nowMs = System.currentTimeMillis()
+            val bigShift = lastRequestedDrag < 0 || abs(targetDrag - lastRequestedDrag) >= 40
+            val holdElapsed = (nowMs - lastDragWriteMs) >= 2400L
+            if (bigShift || (holdElapsed && abs(targetDrag - lastRequestedDrag) >= 8)) {
                 lastRequestedDrag = targetDrag
+                lastDragWriteMs = nowMs
                 onRequestDrag?.invoke(targetDrag)
             }
+            updateDragBtnStyle(if (lastRequestedDrag > 0) lastRequestedDrag else targetDrag)
         }
 
         if (snap.bannerMessage.isNotEmpty() && snap.bannerAlpha > 0.05f) {
@@ -1104,20 +1109,21 @@ class AuroraChaseView @JvmOverloads constructor(
 
         private fun computeDesiredDrag(): Int {
             if (!runActive || gameOver) return 104
-            if (phase == GamePhase.VICTORY_GLIDE) return 78
-            if (surgeSec > 0f || evolutionFlash > 0.05f) return 80
-            if (flareWaveAlpha > 0.05f || pursuerKnockback > 8f) return 88
+            if (phase == GamePhase.VICTORY_GLIDE) return 65
+            if (surgeSec > 0f) return 70
 
-            // HIIT progressive drag: aerobic base scales gently by Level; Boss Showdown surges high!
-            val aerobicBase = (104 + (level - 1) * 6).coerceAtMost(164)
-            var d = aerobicBase
-            if (phase == GamePhase.BOSS_BATTLE) {
-                d += (28 + (level - 1) * 3).coerceAtMost(44)
-            } else if (pursuerSurgeActiveSec > 0f) {
-                d += 26
+            // Bold HIIT resistance curve across the console's 50-300 electromagnetic scale:
+            // Cruise: 104 (Lv1) -> 125 (Lv2) -> 145 (Lv3) -> +18/lvl (cap 210)
+            // Pursuer Surge: +65 heavy pull (e.g. 169 on Lv1, 190 on Lv2)
+            // Stage Boss: 185 (Lv1) -> 215 (Lv2) -> 245 (Lv3) -> +25/lvl (cap 285)
+            val aerobicBase = (104 + (level - 1) * 20).coerceAtMost(210)
+            val d = when {
+                phase == GamePhase.BOSS_BATTLE -> (185 + (level - 1) * 28).coerceAtMost(285)
+                pursuerSurgeActiveSec > 0f -> (aerobicBase + 65).coerceAtMost(265)
+                leadMeters < 11f -> (aerobicBase + 32).coerceAtMost(250)
+                else -> aerobicBase
             }
-            if (leadMeters < 11f) d += 12
-            return d.coerceIn(75, 220)
+            return d.coerceIn(60, 285)
         }
 
         fun snapshot(): HudSnapshot {
@@ -1282,9 +1288,9 @@ class AuroraChaseView @JvmOverloads constructor(
             val scrollSpeedPx = baseAmbientScroll + wattDriveScroll
             worldScroll += scrollSpeedPx * dt
 
-            // Smooth physical drag draft & speed lift kinematics
+            // Smooth physical drag draft & speed lift kinematics (scaled across bold 65-285 HIIT drag range)
             val activeDragForVisuals = if (liveDynamicDragOn) computeDesiredDrag().toFloat() else liveManualDrag
-            val targetDragNorm = ((activeDragForVisuals - 75f) / 95f).coerceIn(0f, 1.25f)
+            val targetDragNorm = ((activeDragForVisuals - 65f) / 185f).coerceIn(0f, 1.25f)
             smoothDragNorm += (targetDragNorm - smoothDragNorm) * min(1f, dt * 4.5f)
 
             val targetSpeedNorm = if (!gameOver) {
@@ -3330,7 +3336,7 @@ class AuroraChaseView @JvmOverloads constructor(
 
                     textPaint.color = Color.parseColor("#A7F3D0")
                     textPaint.textSize = 11.5f
-                    canvas.drawText("ACTIVE RECOVERY (LIGHT DRAG 78)  •  ${victoryGlideSec.toInt()}s", cx, 86f, textPaint)
+                    canvas.drawText("ACTIVE RECOVERY (LIGHT DRAG 65)  •  ${victoryGlideSec.toInt()}s", cx, 86f, textPaint)
                 }
 
                 GamePhase.STAGE_CRUISE -> {
