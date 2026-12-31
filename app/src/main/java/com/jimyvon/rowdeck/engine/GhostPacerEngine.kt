@@ -177,9 +177,27 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
     fun stepSimulator(elapsedSec: Double, prevDistance: Double, dtSec: Double): RowingMetrics {
         val wave = sin(elapsedSec * 0.12) * 3.0
         val split = 131.5 + wave // ~2:11.5 / 500m
-        val spm = 19 + (sin(elapsedSec * 0.25) * 1.2).toInt()
-        val watts = (2.80 / Math.pow(split / 500.0, 3.0)).toInt()
+        val spm = 20 + (sin(elapsedSec * 0.25) * 1.5).toInt()
+        val baseWatts = (2.80 / Math.pow(split / 500.0, 3.0))
+        // Simulate realistic drive (38%) / recovery (62%) stroke cycle for oar & craft animation
+        val strokesPerSec = (spm.coerceAtLeast(16) / 60.0)
+        val cyclePhase = (elapsedSec * strokesPerSec) % 1.0
+        val driving = cyclePhase < 0.38
+        val handleNorm = if (driving) {
+            (cyclePhase / 0.38).toFloat().coerceIn(0f, 1f)
+        } else {
+            (1.0 - (cyclePhase - 0.38) / 0.62).toFloat().coerceIn(0f, 1f)
+        }
+        val driveSurge = if (driving) sin((cyclePhase / 0.38) * Math.PI) * 55.0 else 0.0
+        val watts = (baseWatts + driveSurge).toInt()
         val dist = prevDistance + (500.0 / split) * dtSec
+        com.jimyvon.rowdeck.telemetry.LiveTelemetryBus.publishHandle(
+            posNorm = handleNorm,
+            isDriving = driving,
+            driveWatts = driveSurge.toFloat(),
+            strokeCount = (elapsedSec * strokesPerSec).toInt(),
+            nowMs = System.currentTimeMillis()
+        )
         return RowingMetrics(
             distanceMeters = dist,
             splitSecondsPer500m = split,
@@ -187,7 +205,9 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             spm = spm,
             elapsedSeconds = elapsedSec,
             profileName = activeProfile,
-            source = RowingMetrics.Source.SIMULATOR
+            source = RowingMetrics.Source.SIMULATOR,
+            handlePosNorm = handleNorm,
+            isDriving = driving
         )
     }
 

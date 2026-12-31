@@ -16,10 +16,10 @@ import java.util.Locale
 
 /**
  * Two-stage built-in screensaver overlay for RowDeck:
- * - Stage 1 (after 5 min idle): Dimmed ambient clock over the static water photo,
+ * - Stage 1 (after 10 min idle): Dimmed ambient clock over the static water photo,
  *   gently repositioning once per minute to prevent burn-in.
- * - Stage 2 (after 20 min idle): Pure black screen that wakes into the Profile Picker
- *   ("Who's Rowing?") on any tap or handle pull.
+ * - Stage 2 (after 5 more min / 15 min total idle): Pure black screen + hardware
+ *   display sleep that wakes immediately into the Profile Picker ("Who's Rowing?").
  */
 class ScreensaverOverlayView @JvmOverloads constructor(
     context: Context,

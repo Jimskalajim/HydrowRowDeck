@@ -274,23 +274,27 @@ class ProfilePickerView @JvmOverloads constructor(
             bottomMargin = dp(10)
         })
 
-        // Subtle "LAST SIGNED IN" or "TAP TO ENTER" tag
+        // Subtle "CONTINUE" or "SELECT" pill
         val badge = TextView(context).apply {
             text = if (isActive) "CONTINUE" else "SELECT"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             letterSpacing = 0.08f
+            gravity = Gravity.CENTER
             setTextColor(if (isActive) Color.WHITE else Color.parseColor("#CBD5E1"))
-            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setPadding(dp(20), dp(6), dp(20), dp(6))
             background = GradientDrawable().apply {
                 setColor(if (isActive) accent else Color.parseColor("#334155"))
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(14).toFloat()
             }
         }
-        card.addView(badge)
+        card.addView(badge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(4)
+        })
 
         return card.apply {
-            layoutParams = LayoutParams(dp(225), dp(248)).apply {
+            minimumHeight = dp(268)
+            layoutParams = LayoutParams(dp(228), LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(20)
             }
         }
@@ -335,7 +339,8 @@ class ProfilePickerView @JvmOverloads constructor(
         card.addView(label)
 
         return card.apply {
-            layoutParams = LayoutParams(dp(190), dp(248))
+            minimumHeight = dp(268)
+            layoutParams = LayoutParams(dp(194), LayoutParams.WRAP_CONTENT)
         }
     }
 

@@ -51,6 +51,7 @@ import com.jimyvon.rowdeck.model.formatSplit
 import com.jimyvon.rowdeck.overlay.MediaGhostOverlayService
 import com.jimyvon.rowdeck.serial.RowerSerialClient
 import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.ui.AuroraChaseView
 import com.jimyvon.rowdeck.ui.HomeCardItem
 import com.jimyvon.rowdeck.ui.HomeDashboardView
 import com.jimyvon.rowdeck.ui.PredatorChaseView
@@ -105,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rocketView: VerticalRocketView
     private lateinit var waterView: ScenicWaterView
     private lateinit var chaseView: PredatorChaseView
+    private lateinit var auroraView: AuroraChaseView
     private lateinit var profileBtn: TextView
     private lateinit var statusChip: TextView
     private lateinit var streakChip: TextView
@@ -132,6 +134,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rocketBtn: TextView
     private lateinit var waterBtn: TextView
     private lateinit var chaseBtn: TextView
+    private lateinit var auroraBtn: TextView
     private lateinit var simBtn: TextView
 
     private val handler = Handler(Looper.getMainLooper())
@@ -149,6 +152,7 @@ class MainActivity : AppCompatActivity() {
     private var lastCircuitSyncSeenMs = 0L
     private var verticalMode = true
     private var chaseMode = false
+    private var auroraMode = false
     private var isInForeground = false
     private var ghostOverlayActive = false
     private var pendingSummary: WorkoutSummary? = null
@@ -164,6 +168,7 @@ class MainActivity : AppCompatActivity() {
     private var lastClockTickMs = 0L
     private var lastUserInteractionMs = System.currentTimeMillis()
     private var lastScreensaverShiftMs = 0L
+    private var monitorSleepDispatched = false
     private var currentBrightnessOverride = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     // Per-row award & HR tracking state
@@ -186,15 +191,25 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    if (screenMode != ScreenMode.PROFILE_PICKER) {
-                        launcherPrefs.markActiveNow()
+                    if (launcherPrefs.getLoginTimeoutMinutes() >= 0) {
+                        launcherPrefs.setPendingLoginOnWake(true)
                     }
                     if (::wallpaperView.isInitialized) {
                         wallpaperView.pauseWallpaper()
                     }
+                    if (::auroraView.isInitialized) {
+                        auroraView.pauseLoop()
+                    }
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    if (launcherPrefs.shouldShowProfilePickerOnWake(engine.isRacing)) {
+                    monitorSleepDispatched = false
+                    lastUserInteractionMs = System.currentTimeMillis()
+                    if (::screensaverOverlay.isInitialized && screensaverOverlay.getStage() > 0) {
+                        screensaverOverlay.setStage(0)
+                    }
+                    setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+                    val forceLogin = launcherPrefs.consumePendingLoginOnWake()
+                    if (forceLogin || launcherPrefs.shouldShowProfilePickerOnWake(false)) {
                         showScreen(ScreenMode.PROFILE_PICKER)
                     } else if (screenMode != ScreenMode.ACTIVE_ROW && isInForeground) {
                         wallpaperView.resumeWallpaper()
@@ -207,7 +222,7 @@ class MainActivity : AppCompatActivity() {
     private val uiTick = object : Runnable {
         override fun run() {
             val tickMs = when {
-                isInForeground && screenMode == ScreenMode.ACTIVE_ROW && chaseMode -> 33L
+                isInForeground && screenMode == ScreenMode.ACTIVE_ROW && (chaseMode || auroraMode) -> 33L
                 isInForeground && screenMode == ScreenMode.ACTIVE_ROW -> 100L
                 isInForeground -> 250L
                 else -> 160L
@@ -307,6 +322,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     ScreenMode.ACTIVE_ROW -> {
                         when {
+                            auroraMode -> auroraView.updateState(state, displayDrag)
                             chaseMode -> chaseView.updateState(state)
                             verticalMode -> rocketView.updateState(state)
                             else -> waterView.updateState(state)
@@ -353,34 +369,42 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 2-stage screensaver & smart sleep:
-                // Stage 0 (0-5m): Normal screen
-                // Stage 1 (5-20m): Dimmed ambient clock screensaver over static water photo
-                // Stage 2 (20m+): Pure black screen (releases FLAG_KEEP_SCREEN_ON) -> wakes to Login Screen
+                // 2-stage screensaver & monitor shutoff:
+                // Stage 0 (0-10 min idle): Normal screen
+                // Stage 1 (10-15 min idle): Dimmed ambient clock screensaver over static water photo
+                // Stage 2 (15+ min idle): Disable monitor hardware (KEYCODE_SLEEP) -> wakes straight to Login Screen
                 val nowMs = System.currentTimeMillis()
-                val activeMotion = engine.isRacing || videoIsPlaying || state.metrics.watts >= 10 || state.metrics.spm > 0
+                val activelyRowing = state.metrics.watts >= 10 || state.metrics.spm > 0
+                val activeMotion = videoIsPlaying || activelyRowing
                 if (activeMotion) {
                     lastRowActivityMs = nowMs
                     lastUserInteractionMs = nowMs
+                    monitorSleepDispatched = false
                     if (screensaverOverlay.getStage() > 0) {
                         wakeFromScreensaver()
                     }
                 }
                 val idleMs = nowMs - lastUserInteractionMs
-                val blackDelayMs = when (val m = launcherPrefs.getLoginTimeoutMinutes()) {
-                    in 6..180 -> m * 60_000L
-                    else -> 20 * 60_000L
-                }
+                val screensaverDelayMs = 10 * 60_000L
+                val monitorOffDelayMs = 15 * 60_000L // 10 min + 5 more min of screensaver
                 val wantAwake: Boolean
-                if (engine.isRacing || videoWorkoutActive || ghostOverlayActive) {
+                if (videoIsPlaying || ghostOverlayActive || activelyRowing) {
                     if (screensaverOverlay.getStage() != 0) screensaverOverlay.setStage(0)
                     setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+                    monitorSleepDispatched = false
                     wantAwake = true
-                } else if (idleMs >= blackDelayMs) {
+                } else if (idleMs >= monitorOffDelayMs) {
                     screensaverOverlay.setStage(2)
                     setWindowBrightness(0.01f)
+                    if (launcherPrefs.getLoginTimeoutMinutes() >= 0) {
+                        launcherPrefs.setPendingLoginOnWake(true)
+                    }
                     wantAwake = false
-                } else if (idleMs >= 5 * 60_000L) {
+                    if (!monitorSleepDispatched) {
+                        monitorSleepDispatched = true
+                        putMonitorToSleepViaSu()
+                    }
+                } else if (idleMs >= screensaverDelayMs) {
                     screensaverOverlay.setStage(1)
                     setWindowBrightness(0.22f)
                     if (nowMs - lastScreensaverShiftMs >= 60_000L) {
@@ -391,6 +415,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     if (screensaverOverlay.getStage() != 0) screensaverOverlay.setStage(0)
                     setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+                    monitorSleepDispatched = false
                     wantAwake = true
                 }
                 if (wantAwake != screenHeldAwake) {
@@ -443,6 +468,15 @@ class MainActivity : AppCompatActivity() {
         hrClient = BleHeartRateClient(this)
 
         setContentView(buildRoot())
+        enableImmersiveFullscreen()
+        @Suppress("DEPRECATION")
+        window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
+            if ((visibility and View.SYSTEM_UI_FLAG_FULLSCREEN) == 0 ||
+                (visibility and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0
+            ) {
+                handler.postDelayed({ enableImmersiveFullscreen() }, 2500L)
+            }
+        }
         applyProfile(currentProfile, showToast = false)
         applyGoal(activeGoal)
 
@@ -475,13 +509,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun wakeFromScreensaver() {
-        val wasBlackScreen = screensaverOverlay.getStage() >= 2
+        val wasBlackScreen = screensaverOverlay.getStage() >= 2 || launcherPrefs.consumePendingLoginOnWake()
+        monitorSleepDispatched = false
         screensaverOverlay.setStage(0)
         setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
         lastUserInteractionMs = System.currentTimeMillis()
         launcherPrefs.markActiveNow()
         if (wasBlackScreen && launcherPrefs.getLoginTimeoutMinutes() >= 0) {
             showScreen(ScreenMode.PROFILE_PICKER)
+        }
+    }
+
+    /**
+     * Truly turns off the console display & backlight via Magisk su (KEYCODE_SLEEP = 223)
+     * once the 5-minute screensaver phase finishes (15 minutes total idle).
+     */
+    private fun putMonitorToSleepViaSu() {
+        Thread({
+            try {
+                Runtime.getRuntime().exec(arrayOf("su", "-c", "input keyevent 223")).waitFor()
+            } catch (_: Throwable) {
+                // Fallback: black overlay + cleared FLAG_KEEP_SCREEN_ON already active
+            }
+        }, "RowDeckMonitorSleep").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -495,8 +547,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        enableImmersiveFullscreen()
         isInForeground = true
+        monitorSleepDispatched = false
         lastUserInteractionMs = System.currentTimeMillis()
+        if (::screensaverOverlay.isInitialized && screensaverOverlay.getStage() > 0) {
+            screensaverOverlay.setStage(0)
+        }
+        setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
         val returningFromOverlay = ghostOverlayActive
         if (ghostOverlayActive) {
             ghostOverlayActive = false
@@ -504,9 +562,9 @@ class MainActivity : AppCompatActivity() {
             launcherPrefs.markActiveNow()
         }
 
-        if (!returningFromOverlay && !engine.isRacing &&
-            screenMode != ScreenMode.PROFILE_PICKER &&
-            launcherPrefs.shouldShowProfilePickerOnWake(false)
+        val forceLogin = !returningFromOverlay && launcherPrefs.consumePendingLoginOnWake()
+        if (!returningFromOverlay &&
+            (forceLogin || (!engine.isRacing && launcherPrefs.shouldShowProfilePickerOnWake(false)))
         ) {
             showScreen(ScreenMode.PROFILE_PICKER)
         } else {
@@ -517,6 +575,8 @@ class MainActivity : AppCompatActivity() {
                 refreshHomeDashboard()
             } else if (screenMode == ScreenMode.PROFILE_PICKER) {
                 refreshProfilePicker()
+            } else if (screenMode == ScreenMode.ACTIVE_ROW && auroraMode && ::auroraView.isInitialized) {
+                auroraView.resumeLoop()
             }
         }
 
@@ -534,6 +594,9 @@ class MainActivity : AppCompatActivity() {
         if (::wallpaperView.isInitialized) {
             wallpaperView.pauseWallpaper()
         }
+        if (::auroraView.isInitialized) {
+            auroraView.pauseLoop()
+        }
         if (!ghostOverlayActive && !engine.isRacing) {
             handler.removeCallbacks(uiTick)
         }
@@ -550,6 +613,9 @@ class MainActivity : AppCompatActivity() {
         }
         if (::videoPlayerView.isInitialized) {
             videoPlayerView.destroyPlayer()
+        }
+        if (::auroraView.isInitialized) {
+            auroraView.releaseAudio()
         }
         MediaGhostOverlayService.hide(this)
         handler.removeCallbacks(uiTick)
@@ -592,10 +658,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enableImmersiveFullscreen()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun enableImmersiveFullscreen() {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+        )
+    }
+
     private fun showScreen(mode: ScreenMode) {
+        enableImmersiveFullscreen()
         screenMode = mode
         when (mode) {
             ScreenMode.PROFILE_PICKER -> {
+                if (::auroraView.isInitialized) auroraView.pauseLoop()
+                if ((chaseMode || auroraMode) && activeCircuit == null) serial.setDrag(manualTargetDrag)
                 wallpaperView.visibility = View.VISIBLE
                 profilePickerView.visibility = View.VISIBLE
                 homeDashboardView.visibility = View.GONE
@@ -604,6 +692,8 @@ class MainActivity : AppCompatActivity() {
                 if (isInForeground) wallpaperView.resumeWallpaper()
             }
             ScreenMode.HOME -> {
+                if (::auroraView.isInitialized) auroraView.pauseLoop()
+                if ((chaseMode || auroraMode) && activeCircuit == null) serial.setDrag(manualTargetDrag)
                 launcherPrefs.markActiveNow()
                 wallpaperView.visibility = View.VISIBLE
                 profilePickerView.visibility = View.GONE
@@ -619,6 +709,7 @@ class MainActivity : AppCompatActivity() {
                 profilePickerView.visibility = View.GONE
                 homeDashboardView.visibility = View.GONE
                 activeRowRoot.visibility = View.VISIBLE
+                if (auroraMode && ::auroraView.isInitialized) auroraView.resumeLoop()
             }
         }
     }
@@ -756,7 +847,13 @@ class MainActivity : AppCompatActivity() {
             launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_fighter")
             selectViewMode(2)
         }
-        topBar.addView(chaseBtn, wrapEnd(8))
+        topBar.addView(chaseBtn, wrapEnd(4))
+
+        auroraBtn = pill("🌅", Color.parseColor("#1E293B"), Color.parseColor("#FDE68A")) {
+            launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_aurora")
+            selectViewMode(3)
+        }
+        topBar.addView(auroraBtn, wrapEnd(8))
 
         streakChip = pill("🔥 0d", Color.parseColor("#172554"), Color.parseColor("#FDE047")) {
             showHistoryDialog()
@@ -902,6 +999,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        auroraView = AuroraChaseView(this).apply {
+            onRequestDrag = { targetDrag ->
+                if (auroraMode && activeCircuit == null) {
+                    serial.setDrag(targetDrag)
+                }
+            }
+            onDynamicDragToggled = { enabled ->
+                if (!enabled && activeCircuit == null) {
+                    serial.setDrag(manualTargetDrag)
+                }
+            }
+        }
         canvasWrap.addView(waterView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -914,9 +1023,14 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        canvasWrap.addView(auroraView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
         waterView.visibility = View.GONE
         rocketView.visibility = View.VISIBLE
         chaseView.visibility = View.GONE
+        auroraView.visibility = View.GONE
         root.addView(canvasWrap, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             0,
@@ -1030,6 +1144,16 @@ class MainActivity : AppCompatActivity() {
 
         // Row 2: Rowing Games
         val gameCards = listOf(
+            HomeCardItem(
+                id = "game_aurora",
+                icon = "🌅",
+                title = "Aurora Chase",
+                subtitle = "Atmospheric side-scroller • evolving craft & flow",
+                accentHex = "#F59E0B"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_GAMES, "game_aurora")
+                launchGameView(3, autoStart = false)
+            },
             HomeCardItem(
                 id = "game_fighter",
                 icon = "🛸",
@@ -1188,6 +1312,16 @@ class MainActivity : AppCompatActivity() {
                 showProfileSwitcherDialog()
             },
             HomeCardItem(
+                id = "set_wifi_adb",
+                icon = "📡",
+                title = "Wireless ADB",
+                subtitle = wirelessAdbCardSubtitle(),
+                accentHex = "#0EA5E9"
+            ) {
+                recordSettingsCard("set_wifi_adb")
+                showWirelessAdbDialog()
+            },
+            HomeCardItem(
                 id = "set_sim",
                 icon = "🧪",
                 title = "Simulator Mode",
@@ -1248,11 +1382,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolvePullToStartMode(mode: PullToStartMode): Int = when (mode) {
+        PullToStartMode.AURORA -> 3
         PullToStartMode.FIGHTER -> 2
         PullToStartMode.ROCKET -> 0
         PullToStartMode.WATER -> 1
         PullToStartMode.LAST_USED, PullToStartMode.OFF -> {
             when (launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)) {
+                "game_aurora" -> 3
                 "game_fighter" -> 2
                 "game_water" -> 1
                 else -> 0
@@ -1263,6 +1399,7 @@ class MainActivity : AppCompatActivity() {
     private fun launchPreferredGameFromWorkout() {
         val lastGame = launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)
         val mode = when (lastGame) {
+            "game_aurora" -> 3
             "game_fighter" -> 2
             "game_water" -> 1
             else -> 0
@@ -1392,7 +1529,7 @@ class MainActivity : AppCompatActivity() {
     private fun showLoginTimeoutDialog() {
         val options = LauncherPrefs.TIMEOUT_OPTIONS
         val currentMin = launcherPrefs.getLoginTimeoutMinutes()
-        val checkedIdx = options.indexOfFirst { it.first == currentMin }.let { if (it >= 0) it else 3 }
+        val checkedIdx = options.indexOfFirst { it.first == currentMin }.let { if (it >= 0) it else 0 }
         val labels = options.map { it.second }.toTypedArray()
 
         AlertDialog.Builder(this)
@@ -1412,6 +1549,140 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun getLocalWifiIp(): String {
+        return try {
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is java.net.Inet4Address && !addr.isLoopbackAddress) {
+                        val host = addr.hostAddress
+                        if (!host.isNullOrBlank()) return host
+                    }
+                }
+            }
+            "No Wi-Fi IP"
+        } catch (_: Throwable) {
+            "No Wi-Fi IP"
+        }
+    }
+
+    private fun readWirelessAdbPort(): Int {
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("getprop", "service.adb.tcp.port"))
+            val out = proc.inputStream.bufferedReader().readText().trim()
+            proc.waitFor()
+            out.toIntOrNull() ?: -1
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    private fun wirelessAdbCardSubtitle(): String {
+        val port = readWirelessAdbPort()
+        val ip = getLocalWifiIp()
+        return if (port > 0) {
+            "ON • $ip:$port"
+        } else {
+            "Off • Tap for Wi-Fi updates ($ip)"
+        }
+    }
+
+    private fun showWirelessAdbDialog() {
+        val ip = getLocalWifiIp()
+        val port = readWirelessAdbPort()
+        val isOn = port > 0
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 18, 24, 16)
+        }
+
+        val statusView = TextView(this).apply {
+            text = if (isOn) {
+                "Status: ENABLED (Port $port)\nConnect from your computer:\nadb connect $ip:$port"
+            } else {
+                "Status: DISABLED (USB only)\nConsole Wi-Fi IP: $ip\n\nEnable Wireless ADB to push RowDeck updates over your home Wi-Fi (persists across reboots)."
+            }
+            textSize = 14f
+            setTextColor(if (isOn) Color.parseColor("#4ADE80") else Color.parseColor("#CBD5E1"))
+            setPadding(0, 0, 0, 16)
+        }
+        container.addView(statusView)
+
+        var dialog: AlertDialog? = null
+
+        val enableBtn = pill("📡 ENABLE WIRELESS ADB (PORT 5555)", Color.parseColor("#0F766E"), Color.WHITE) {
+            toggleWirelessAdbViaSu(enable = true) { ok ->
+                runOnUiThread {
+                    if (ok) {
+                        Toast.makeText(this, "Wireless ADB ON — $ip:5555", Toast.LENGTH_LONG).show()
+                        refreshHomeDashboard()
+                        dialog?.dismiss()
+                    } else {
+                        Toast.makeText(this, "Could not enable Wireless ADB (check Magisk root)", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        container.addView(enableBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 10 })
+
+        val disableBtn = pill("🔒 DISABLE WIRELESS ADB (USB ONLY)", Color.parseColor("#991B1B"), Color.WHITE) {
+            toggleWirelessAdbViaSu(enable = false) { ok ->
+                runOnUiThread {
+                    if (ok) {
+                        Toast.makeText(this, "Wireless ADB disabled (USB only)", Toast.LENGTH_SHORT).show()
+                        refreshHomeDashboard()
+                        dialog?.dismiss()
+                    } else {
+                        Toast.makeText(this, "Could not disable Wireless ADB (check Magisk root)", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        container.addView(disableBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Wireless ADB (Wi-Fi Updates)")
+            .setView(container)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun toggleWirelessAdbViaSu(enable: Boolean, onDone: (Boolean) -> Unit) {
+        Thread({
+            val ok = try {
+                val cmd = if (enable) {
+                    "mkdir -p /data/adb/service.d && " +
+                        "printf '#!/system/bin/sh\\nsleep 8\\nsetprop service.adb.tcp.port 5555\\nstop adbd\\nstart adbd\\n' > /data/adb/service.d/98-rowdeck-adb-wifi.sh && " +
+                        "chmod 755 /data/adb/service.d/98-rowdeck-adb-wifi.sh && " +
+                        "setprop service.adb.tcp.port 5555 && stop adbd && start adbd"
+                } else {
+                    "rm -f /data/adb/service.d/98-rowdeck-adb-wifi.sh && " +
+                        "setprop service.adb.tcp.port -1 && stop adbd && start adbd"
+                }
+                val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+                proc.waitFor() == 0
+            } catch (_: Throwable) {
+                false
+            }
+            onDone(ok)
+        }, "RowDeckWifiAdb").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private fun applyProfile(profile: FamilyProfile, showToast: Boolean = true) {
         currentProfile = profile
         profileStore.setActiveProfile(profile.name)
@@ -1421,6 +1692,7 @@ class MainActivity : AppCompatActivity() {
         serial.setProfile(profile.name)
         engine.reloadGhosts(profile.name)
         chaseView.setProfile(profile.name)
+        auroraView.setProfile(profile.name)
         applyCurrentWallpaper()
         refreshStreakChip()
         if (screenMode == ScreenMode.HOME) {
@@ -2220,32 +2492,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectViewMode(mode: Int) {
-        val wasChase = chaseMode
+        val wasDynamicGame = chaseMode || auroraMode
         when (mode) {
             0 -> {
                 chaseMode = false
+                auroraMode = false
                 verticalMode = true
                 rocketView.visibility = View.VISIBLE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.GONE
+                auroraView.visibility = View.GONE
             }
             1 -> {
                 chaseMode = false
+                auroraMode = false
                 verticalMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.VISIBLE
                 chaseView.visibility = View.GONE
+                auroraView.visibility = View.GONE
             }
             2 -> {
                 chaseMode = true
+                auroraMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.VISIBLE
+                auroraView.visibility = View.GONE
                 chaseView.setProfile(currentProfile.name)
                 chaseView.resetRun()
             }
+            3 -> {
+                chaseMode = false
+                auroraMode = true
+                rocketView.visibility = View.GONE
+                waterView.visibility = View.GONE
+                chaseView.visibility = View.GONE
+                auroraView.visibility = View.VISIBLE
+                auroraView.setProfile(currentProfile.name)
+                auroraView.resetRun()
+            }
         }
-        if (wasChase && !chaseMode && activeCircuit == null) {
+        if (wasDynamicGame && !chaseMode && !auroraMode && activeCircuit == null) {
             serial.setDrag(manualTargetDrag)
         }
         (rocketBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 0) "#0284C7" else "#1E293B"))
@@ -2254,6 +2542,8 @@ class MainActivity : AppCompatActivity() {
         waterBtn.setTextColor(Color.parseColor(if (mode == 1) "#FFFFFF" else "#CBD5E1"))
         (chaseBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 2) "#EA580C" else "#1E293B"))
         chaseBtn.setTextColor(Color.parseColor(if (mode == 2) "#FFFFFF" else "#FDBA74"))
+        (auroraBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 3) "#D97706" else "#1E293B"))
+        auroraBtn.setTextColor(Color.parseColor(if (mode == 3) "#FFFFFF" else "#FDE68A"))
     }
 
     private fun toggleSim() {

@@ -14,7 +14,9 @@ data class RowingMetrics(
     val elapsedSeconds: Double = 0.0,
     val profileName: String = "Default",
     val source: Source = Source.IDLE,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val handlePosNorm: Float = 0f,
+    val isDriving: Boolean = false
 ) {
     enum class Source { IDLE, CATCH_LIVE, SIMULATOR }
 

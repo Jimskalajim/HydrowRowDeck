@@ -42,7 +42,15 @@ class RowerSerialClient(
     private var estimatedWatts = 0
     private var lastStrokeWatts = 0.0
     private var lastDi2EmitMs = 0L
+    private var lastHandleEmitMs = 0L
     private var sessionStartMs = 0L
+    private var latestHandlePosNorm = 0f
+    private var catchHandlePos = Double.NaN
+    private var finishHandlePos = Double.NaN
+    private var prevRawHandlePos = Double.NaN
+    private var isDrivingNow = false
+    private var lastDriveSeenMs = 0L
+    private var lastInstantDriveWatts = 0f
 
     fun setProfile(profileName: String) {
         activeProfileName = profileName.trim().ifEmpty { "Rower 1" }
@@ -83,7 +91,14 @@ class RowerSerialClient(
         lastStrokeWatts = 0.0
         lastStrokeTimeMs = 0L
         lastDi2EmitMs = 0L
+        lastHandleEmitMs = 0L
         sessionStartMs = System.currentTimeMillis()
+        latestHandlePosNorm = 0f
+        prevRawHandlePos = Double.NaN
+        isDrivingNow = false
+        lastDriveSeenMs = 0L
+        lastInstantDriveWatts = 0f
+        LiveTelemetryBus.publishHandle(0f, false, 0f, 0, sessionStartMs)
     }
 
     /**
@@ -266,6 +281,13 @@ class RowerSerialClient(
                 // ds2 <catchPosM> <finishPosM> <strokeDistM> <strokeAvgWatts> <startIdx> <endIdx> <strokeCount>
                 onRawLine(line)
                 val now = System.currentTimeMillis()
+                val dsCatch = parts.getOrNull(1)?.toDoubleOrNull()
+                val dsFinish = parts.getOrNull(2)?.toDoubleOrNull()
+                if (dsCatch != null && dsFinish != null && abs(dsFinish - dsCatch) > 0.15) {
+                    // Self-calibrate exact catch & finish rail positions (handles either polarity!)
+                    catchHandlePos = if (catchHandlePos.isNaN()) dsCatch else catchHandlePos * 0.4 + dsCatch * 0.6
+                    finishHandlePos = if (finishHandlePos.isNaN()) dsFinish else finishHandlePos * 0.4 + dsFinish * 0.6
+                }
                 parts.getOrNull(4)?.toDoubleOrNull()?.let { w ->
                     if (w in 1.0..1500.0) lastStrokeWatts = w
                 }
@@ -295,10 +317,78 @@ class RowerSerialClient(
             "di2" -> {
                 // di2 <deltaMeters> <handleForce> <driveWatts> <handlePosM> <sampleIdx>
                 // col1 = flywheel/boat glide distance per ~120 Hz sample (meters) -> smooth distance, split & base cruise flame
+                // col2 = instantaneous handle pull force
                 // col3 = instantaneous oar drive watts (0 on recovery, peaks on pull) -> afterburner blast on top of cruise flame
+                // col4 = live handle position along rail (meters) -> 1:1 oar/stroke sync
                 val now = System.currentTimeMillis()
                 val deltaMeters = parts.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+                val handleForce = parts.getOrNull(2)?.toDoubleOrNull() ?: 0.0
                 val driveWatts = parts.getOrNull(3)?.toDoubleOrNull() ?: 0.0
+                val handlePosM = parts.getOrNull(4)?.toDoubleOrNull()
+
+                val pullingSample = driveWatts >= 2.5 || abs(handleForce) >= 3.0
+                if (pullingSample) {
+                    lastDriveSeenMs = now
+                }
+                lastInstantDriveWatts = driveWatts.toFloat().coerceAtLeast(0f)
+
+                if (handlePosM != null && !handlePosM.isNaN() && !handlePosM.isInfinite()) {
+                    if (catchHandlePos.isNaN()) {
+                        catchHandlePos = handlePosM
+                        finishHandlePos = handlePosM + 1.05
+                    }
+                    if (!pullingSample && now - lastDriveSeenMs > 260L) {
+                        // Resting/returning toward catch -> adapt catch anchor gently
+                        if (finishHandlePos >= catchHandlePos) {
+                            if (handlePosM < catchHandlePos) catchHandlePos = handlePosM
+                        } else {
+                            if (handlePosM > catchHandlePos) catchHandlePos = handlePosM
+                        }
+                    } else if (pullingSample) {
+                        // Actively pulling -> adapt finish anchor toward farthest pull displacement
+                        val distFromCatch = abs(handlePosM - catchHandlePos)
+                        val curSpan = abs(finishHandlePos - catchHandlePos)
+                        if (distFromCatch > 0.12 && (curSpan < 0.25 || distFromCatch > curSpan)) {
+                            finishHandlePos = handlePosM
+                        } else if (!prevRawHandlePos.isNaN()) {
+                            // Ensure finishHandlePos sits on the pull side of catchHandlePos
+                            val deltaPos = handlePosM - prevRawHandlePos
+                            if (abs(deltaPos) > 0.008) {
+                                val pullSign = if (deltaPos > 0.0) 1.0 else -1.0
+                                val curSign = if (finishHandlePos >= catchHandlePos) 1.0 else -1.0
+                                if (pullSign != curSign && curSpan < 0.4) {
+                                    finishHandlePos = catchHandlePos + pullSign * 1.05
+                                }
+                            }
+                        }
+                    }
+                    val signedSpan = finishHandlePos - catchHandlePos
+                    val safeSpan = if (abs(signedSpan) >= 0.25) signedSpan else if (signedSpan >= 0.0) 1.05 else -1.05
+                    latestHandlePosNorm = ((handlePosM - catchHandlePos) / safeSpan).toFloat().coerceIn(0f, 1f)
+
+                    val movingTowardFinish = if (!prevRawHandlePos.isNaN()) {
+                        ((handlePosM - prevRawHandlePos) * safeSpan) > 0.0025
+                    } else {
+                        false
+                    }
+                    isDrivingNow = pullingSample || (now - lastDriveSeenMs <= 140L && movingTowardFinish)
+                    prevRawHandlePos = handlePosM
+                } else {
+                    isDrivingNow = pullingSample || (now - lastDriveSeenMs <= 160L)
+                }
+
+                // Publish 60 Hz handle state for silky 1:1 oar animation without allocating
+                if (now - lastHandleEmitMs >= 16L) {
+                    lastHandleEmitMs = now
+                    LiveTelemetryBus.publishHandle(
+                        posNorm = latestHandlePosNorm,
+                        isDriving = isDrivingNow,
+                        driveWatts = lastInstantDriveWatts,
+                        strokeCount = strokeCount,
+                        nowMs = now
+                    )
+                }
+
                 if (deltaMeters > 0.0001 && deltaMeters < 0.5) {
                     estimatedDistanceM += deltaMeters
                     windowDistanceM += deltaMeters
@@ -371,7 +461,9 @@ class RowerSerialClient(
                 elapsedSeconds = elapsedSec,
                 profileName = profileName,
                 source = RowingMetrics.Source.CATCH_LIVE,
-                timestampMs = nowMs
+                timestampMs = nowMs,
+                handlePosNorm = latestHandlePosNorm,
+                isDriving = isDrivingNow
             )
         )
     }

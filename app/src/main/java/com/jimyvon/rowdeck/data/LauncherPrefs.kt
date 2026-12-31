@@ -33,6 +33,7 @@ enum class WallpaperTheme(
 enum class PullToStartMode(val id: String, val label: String) {
     OFF("off", "Off (Stay on Home)"),
     LAST_USED("last", "Last Used Game/View"),
+    AURORA("aurora", "Aurora Chase"),
     FIGHTER("fighter", "Rocket Fighter Chase"),
     ROCKET("rocket", "Vertical Rocket Race"),
     WATER("water", "Scenic Water Pace");
@@ -55,10 +56,10 @@ class LauncherPrefs(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val appContext = context.applicationContext
 
-    // --- Global Black-Screen & Wake-Up Login Timeout ---
+    // --- Global Monitor Sleep & Wake-Up Login Timeout ---
 
-    /** Minutes of idle time before black screen & wake-up Login Screen. 0 = Always, -1 = Never. */
-    fun getLoginTimeoutMinutes(): Int = prefs.getInt(KEY_LOGIN_TIMEOUT_MIN, 20)
+    /** Minutes of idle time before wake-up Login Screen. 0 = Always on wake (Default), -1 = Never. */
+    fun getLoginTimeoutMinutes(): Int = prefs.getInt(KEY_LOGIN_TIMEOUT_MIN, 0)
 
     fun setLoginTimeoutMinutes(minutes: Int) {
         prefs.edit().putInt(KEY_LOGIN_TIMEOUT_MIN, minutes).apply()
@@ -68,6 +69,18 @@ class LauncherPrefs(context: Context) {
         0 -> "Always on wake"
         -1 -> "Off (Never)"
         else -> "$m min idle"
+    }
+
+    fun setPendingLoginOnWake(pending: Boolean) {
+        prefs.edit().putBoolean(KEY_PENDING_LOGIN_WAKE, pending).apply()
+    }
+
+    fun consumePendingLoginOnWake(): Boolean {
+        val pending = prefs.getBoolean(KEY_PENDING_LOGIN_WAKE, false)
+        if (pending) {
+            prefs.edit().putBoolean(KEY_PENDING_LOGIN_WAKE, false).apply()
+        }
+        return pending
     }
 
     fun markActiveNow() {
@@ -154,6 +167,7 @@ class LauncherPrefs(context: Context) {
         private const val PREFS_NAME = "rowdeck_launcher_prefs"
         private const val KEY_LOGIN_TIMEOUT_MIN = "login_timeout_min"
         private const val KEY_LAST_ACTIVE_MS = "last_active_ms"
+        private const val KEY_PENDING_LOGIN_WAKE = "pending_login_on_wake"
 
         const val ROW_WORKOUTS = "workouts"
         const val ROW_VIDEO_WORKOUTS = "video_workouts"
@@ -162,10 +176,10 @@ class LauncherPrefs(context: Context) {
         const val ROW_SETTINGS = "settings"
 
         val TIMEOUT_OPTIONS = listOf(
-            0 to "Always on wake",
+            0 to "Always on wake (Default)",
             5 to "5 minutes idle",
             15 to "15 minutes idle",
-            20 to "20 minutes idle (Default)",
+            20 to "20 minutes idle",
             30 to "30 minutes idle",
             60 to "60 minutes idle",
             -1 to "Off (Stay signed in)"

@@ -40,6 +40,26 @@ object LiveTelemetryBus {
     private val _heartRate = MutableStateFlow(HeartRateState())
     val heartRate: StateFlow<HeartRateState> = _heartRate.asStateFlow()
 
+    // High-frequency (~60 Hz) zero-allocation handle telemetry for 1:1 oar & thruster sync
+    @Volatile var handlePosNorm: Float = 0f
+        private set
+    @Volatile var handleIsDriving: Boolean = false
+        private set
+    @Volatile var handleDriveWatts: Float = 0f
+        private set
+    @Volatile var handleStrokeCount: Int = 0
+        private set
+    @Volatile var handleUpdatedAtMs: Long = 0L
+        private set
+
+    fun publishHandle(posNorm: Float, isDriving: Boolean, driveWatts: Float, strokeCount: Int, nowMs: Long) {
+        handlePosNorm = posNorm.coerceIn(0f, 1f)
+        handleIsDriving = isDriving
+        handleDriveWatts = driveWatts.coerceAtLeast(0f)
+        handleStrokeCount = strokeCount
+        handleUpdatedAtMs = nowMs
+    }
+
     fun publish(metrics: RowingMetrics) {
         _liveMetrics.value = metrics
     }
