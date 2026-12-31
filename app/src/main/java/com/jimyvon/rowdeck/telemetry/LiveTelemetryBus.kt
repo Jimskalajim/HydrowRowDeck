@@ -6,6 +6,7 @@ import com.jimyvon.rowdeck.model.IntervalLiveState
 import com.jimyvon.rowdeck.model.LiveAwardBanner
 import com.jimyvon.rowdeck.model.RowGoal
 import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.SerialDiagnostics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +40,9 @@ object LiveTelemetryBus {
 
     private val _heartRate = MutableStateFlow(HeartRateState())
     val heartRate: StateFlow<HeartRateState> = _heartRate.asStateFlow()
+
+    private val _diagnostics = MutableStateFlow(SerialDiagnostics())
+    val diagnostics: StateFlow<SerialDiagnostics> = _diagnostics.asStateFlow()
 
     // High-frequency (~60 Hz) zero-allocation handle telemetry for 1:1 oar & thruster sync
     @Volatile var handlePosNorm: Float = 0f
@@ -90,5 +94,9 @@ object LiveTelemetryBus {
 
     fun publishHeartRate(state: HeartRateState) {
         _heartRate.value = state
+    }
+
+    fun publishDiagnostics(state: SerialDiagnostics) {
+        _diagnostics.value = state
     }
 }

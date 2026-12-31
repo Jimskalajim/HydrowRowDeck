@@ -2,21 +2,66 @@ package com.jimyvon.rowdeck.model
 
 import android.graphics.Color
 
+/** Real-time stroke phase detected from live handle motion & drive force. */
+enum class StrokePhase(val label: String) {
+    IDLE("IDLE"),
+    CATCH("CATCH"),
+    DRIVE("DRIVE"),
+    FINISH("FINISH"),
+    RECOVERY("REC")
+}
+
+/** Auto-detected brake controller serial protocol dialect. */
+enum class SerialProtocolMode(val label: String) {
+    AUTO("AUTO"),
+    V2_FLOAT("di2/ds2"),
+    V1_INTEGER("Di/Ds")
+}
+
+/** Live serial link health, drag echo confirmation, and sample integrity diagnostics. */
+data class SerialDiagnostics(
+    val protocol: SerialProtocolMode = SerialProtocolMode.AUTO,
+    val activePort: String = "",
+    val confirmedDrag: Int = -1,
+    val pendingDrag: Int = -1,
+    val dragConfirmed: Boolean = false,
+    val totalSamples: Long = 0L,
+    val droppedSamples: Long = 0L,
+    val duplicateSamples: Long = 0L,
+    val outOfOrderSamples: Long = 0L,
+    val corruptFrames: Long = 0L,
+    val distanceResets: Int = 0,
+    val recording: Boolean = false,
+    val replaying: Boolean = false,
+    val recordedLines: Long = 0L,
+    val activeLogName: String = ""
+)
+
 /**
- * Snapshot of live rowing metrics from /dev/ttyS1 or the built-in simulator.
+ * Snapshot of live rowing metrics from serial telemetry, replay, or the built-in simulator.
  */
 data class RowingMetrics(
     val distanceMeters: Double = 0.0,
     val goalDistanceMeters: Double = 0.0,
     val splitSecondsPer500m: Double = 135.0,
+    val avgSplitSecondsPer500m: Double = 0.0,
     val watts: Int = 0,
+    val avgWatts: Int = 0,
+    val peakWatts: Int = 0,
+    val strokePeakWatts: Int = 0,
+    val calories: Double = 0.0,
     val spm: Int = 0,
     val elapsedSeconds: Double = 0.0,
     val profileName: String = "Default",
     val source: Source = Source.IDLE,
     val timestampMs: Long = System.currentTimeMillis(),
     val handlePosNorm: Float = 0f,
-    val isDriving: Boolean = false
+    val isDriving: Boolean = false,
+    val driveTimeSec: Double = 0.0,
+    val recoveryTimeSec: Double = 0.0,
+    val driveRecoveryRatio: Double = 0.0,
+    val strokeLengthM: Double = 0.0,
+    val strokePhase: StrokePhase = StrokePhase.IDLE
 ) {
     enum class Source { IDLE, CATCH_LIVE, SIMULATOR }
 
@@ -123,7 +168,9 @@ data class WorkoutSummary(
     val streakDays: Int,
     val weeklyMeters: Double,
     val avgHr: Int = 0,
-    val maxHr: Int = 0
+    val maxHr: Int = 0,
+    val avgWatts: Int = 0,
+    val calories: Double = 0.0
 )
 
 /** Lifetime trophy-shelf stats for the active profile. */

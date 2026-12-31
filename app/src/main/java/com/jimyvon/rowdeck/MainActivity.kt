@@ -45,6 +45,7 @@ import com.jimyvon.rowdeck.model.IntervalWorkout
 import com.jimyvon.rowdeck.model.LiveAwardBanner
 import com.jimyvon.rowdeck.model.RowGoal
 import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.SerialDiagnostics
 import com.jimyvon.rowdeck.model.WorkoutSummary
 import com.jimyvon.rowdeck.model.formatClock
 import com.jimyvon.rowdeck.model.formatSplit
@@ -61,6 +62,7 @@ import com.jimyvon.rowdeck.ui.ScenicWaterView
 import com.jimyvon.rowdeck.ui.ScreensaverOverlayView
 import com.jimyvon.rowdeck.ui.VerticalRocketView
 import com.jimyvon.rowdeck.ui.VideoWorkoutPlayerView
+import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -120,6 +122,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var intervalNextText: TextView
     private lateinit var intervalVideoBtn: TextView
     private lateinit var videoPlayerView: VideoWorkoutPlayerView
+    private lateinit var rawDebugPanel: LinearLayout
+    private lateinit var rawDiagText: TextView
+    private lateinit var rawRecBtn: TextView
+    private lateinit var rawReplayBtn: TextView
     private lateinit var rawSerialBox: TextView
     private lateinit var metricWatts: TextView
     private lateinit var metricSplit: TextView
@@ -246,7 +252,8 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             latestMetrics = live
-            if (live.watts > peakWattsThisRow) peakWattsThisRow = live.watts
+            val effectivePeak = maxOf(live.watts, live.peakWatts)
+            if (effectivePeak > peakWattsThisRow) peakWattsThisRow = effectivePeak
 
             val state = engine.computeState(live, LiveTelemetryBus.serviceConnected.value)
             LiveTelemetryBus.publishGhostState(state)
@@ -299,7 +306,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (isInForeground) {
-                val displayDrag = if (lastDrag > 0.0) lastDrag.toInt() else manualTargetDrag
+                val diag = LiveTelemetryBus.diagnostics.value
+                val displayDrag = when {
+                    lastDrag > 0.0 -> lastDrag.toInt()
+                    diag.confirmedDrag > 0 -> diag.confirmedDrag
+                    else -> manualTargetDrag
+                }
 
                 // Pull-to-Start detection on Home screen
                 if (screenMode == ScreenMode.HOME && !engine.isRacing && live.watts >= 20) {
@@ -333,7 +345,10 @@ class MainActivity : AppCompatActivity() {
                         metricSplit.text = formatSplit(m.splitSecondsPer500m)
                         metricDist.text = "%.0f m".format(m.distanceMeters)
                         metricSpm.text = "${m.spm} s/m"
-                        metricDrag.text = if (lastDrag > 0.0) "%.0f ▾".format(lastDrag) else "$manualTargetDrag ▾"
+                        metricDrag.text = "$displayDrag ▾"
+                        if (showRaw) {
+                            updateRawDiagnosticsStrip(m, diag)
+                        }
                         if (hr.bpm > 0) {
                             metricHrLabel.text = if (hr.zoneLabel.isNotEmpty()) "♥ HR • ${hr.zoneLabel}" else "♥ HR"
                             metricHr.text = "${hr.bpm} ▾"
@@ -462,7 +477,8 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onDragFactor = { drag -> lastDrag = drag },
-            onStrokeCount = { cnt -> lastStrokeCount = cnt }
+            onStrokeCount = { cnt -> lastStrokeCount = cnt },
+            recordingsDir = File(filesDir, "serial_logs")
         )
 
         hrClient = BleHeartRateClient(this)
@@ -877,17 +893,51 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(topBar)
 
-        // Optional live raw serial strip
+        // Optional live raw serial diagnostics & record/replay panel
+        rawDebugPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(12, 8, 12, 8)
+            visibility = View.GONE
+        }
+        val rawHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 4)
+        }
+        rawDiagText = TextView(this).apply {
+            text = "Proto: AUTO • Drag: -- • Phase: IDLE • Drop:0 Dup:0 OOO:0 Bad:0 Rst:0"
+            textSize = 11f
+            fontFeatureSettings = "tnum"
+            setTextColor(Color.parseColor("#38BDF8"))
+        }
+        rawHeaderRow.addView(rawDiagText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+
+        rawRecBtn = pill("● REC", Color.parseColor("#7F1D1D"), Color.WHITE) {
+            toggleSerialRecording()
+        }
+        rawHeaderRow.addView(rawRecBtn, wrapEnd(6))
+
+        rawReplayBtn = pill("▶ REPLAY", Color.parseColor("#1E3A5F"), Color.WHITE) {
+            if (serial.isReplaying()) {
+                serial.stopReplay()
+                Toast.makeText(this, "Serial replay stopped", Toast.LENGTH_SHORT).show()
+            } else {
+                showSerialReplayDialog()
+            }
+        }
+        rawHeaderRow.addView(rawReplayBtn)
+        rawDebugPanel.addView(rawHeaderRow)
+
         rawSerialBox = TextView(this).apply {
-            text = "Waiting for di2 / ds2 / dd..."
+            text = "Waiting for di2 / ds2 / Di / Ds / rl..."
             textSize = 12f
             fontFeatureSettings = "tnum"
             setTextColor(Color.parseColor("#4ADE80"))
-            setBackgroundColor(Color.parseColor("#0F172A"))
-            setPadding(12, 6, 12, 6)
-            visibility = View.GONE
         }
-        root.addView(rawSerialBox, LinearLayout.LayoutParams(
+        rawDebugPanel.addView(rawSerialBox)
+
+        root.addView(rawDebugPanel, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = 8 })
@@ -1336,12 +1386,26 @@ class MainActivity : AppCompatActivity() {
                 id = "set_raw",
                 icon = "📟",
                 title = "Raw Serial Debug",
-                subtitle = "Inspect live /dev/ttyS1 feed",
+                subtitle = "Live packets, integrity & drag echo",
                 accentHex = "#64748B"
             ) {
                 recordSettingsCard("set_raw")
                 if (!showRaw) toggleRaw()
                 launchPreferredGameFromWorkout()
+            },
+            HomeCardItem(
+                id = "set_serial_replay",
+                icon = "📼",
+                title = "Serial Record & Replay",
+                subtitle = when {
+                    serial.isRecording() -> "● Recording live serial log..."
+                    serial.isReplaying() -> "▶ Replaying saved log..."
+                    else -> "${serial.listRecordings().size} saved log(s) • test games off-rower"
+                },
+                accentHex = "#8B5CF6"
+            ) {
+                recordSettingsCard("set_serial_replay")
+                showSerialReplayDialog()
             }
         )
         val sortedSettings = launcherPrefs.sortRowByRecent(name, LauncherPrefs.ROW_SETTINGS, settingsCards) { it.id }
@@ -2418,12 +2482,16 @@ class MainActivity : AppCompatActivity() {
         body.addView(headline)
 
         val statsLine = TextView(this).apply {
+            val avgWSuffix = if (summary.avgWatts > 0) "  •  Avg ${summary.avgWatts} W" else ""
+            val calSuffix = if (summary.calories >= 1.0) "  •  %.0f kcal".format(summary.calories) else ""
             val hrSuffix = if (summary.avgHr > 0) "  •  ♥ ${summary.avgHr} avg / ${summary.maxHr} max" else ""
-            text = "%.0f m  •  %s  •  Avg %s /500  •  Peak %d W%s".format(
+            text = "%.0f m  •  %s  •  Avg %s /500%s  •  Peak %d W%s%s".format(
                 summary.distanceMeters,
                 formatClock(summary.durationSeconds),
                 formatSplit(summary.avgSplitSeconds),
+                avgWSuffix,
                 summary.peakWatts,
+                calSuffix,
                 hrSuffix
             )
             textSize = 15f
@@ -2566,7 +2634,182 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleRaw() {
         showRaw = !showRaw
-        rawSerialBox.visibility = if (showRaw) View.VISIBLE else View.GONE
+        rawDebugPanel.visibility = if (showRaw) View.VISIBLE else View.GONE
+        if (showRaw) {
+            updateRawDiagnosticsStrip(latestMetrics, LiveTelemetryBus.diagnostics.value)
+        }
+    }
+
+    private fun updateRawDiagnosticsStrip(m: RowingMetrics, d: SerialDiagnostics) {
+        val portShort = d.activePort.substringAfterLast('/').ifEmpty { "--" }
+        val dragStr = when {
+            d.confirmedDrag > 0 && d.dragConfirmed -> "${d.confirmedDrag}✓"
+            d.pendingDrag > 0 -> "${d.pendingDrag}…"
+            d.confirmedDrag > 0 -> "${d.confirmedDrag}"
+            else -> "--"
+        }
+        val ratioStr = if (m.driveRecoveryRatio > 0.0) "1:%.1f".format(m.driveRecoveryRatio) else "--"
+        val lenStr = if (m.strokeLengthM > 0.0) "%.2fm".format(m.strokeLengthM) else "--"
+        val calStr = "%.0f".format(m.calories)
+        val logTag = when {
+            d.recording -> "  |  ● REC (${d.recordedLines})"
+            d.replaying -> "  |  ▶ ${d.activeLogName}"
+            else -> ""
+        }
+        rawDiagText.text =
+            "${d.protocol.label} ($portShort) • rl:$dragStr • ${m.strokePhase.label} D:R $ratioStr Len:$lenStr • " +
+                "Avg:${m.avgWatts}W Pk:${m.peakWatts}W ${calStr}kcal • " +
+                "Drop:${d.droppedSamples} Dup:${d.duplicateSamples} OOO:${d.outOfOrderSamples} Bad:${d.corruptFrames} Rst:${d.distanceResets}$logTag"
+
+        rawRecBtn.text = if (d.recording) "■ REC" else "● REC"
+        (rawRecBtn.background as? GradientDrawable)?.setColor(
+            Color.parseColor(if (d.recording) "#DC2626" else "#7F1D1D")
+        )
+        rawReplayBtn.text = if (d.replaying) "■ STOP" else "▶ REPLAY"
+        (rawReplayBtn.background as? GradientDrawable)?.setColor(
+            Color.parseColor(if (d.replaying) "#D97706" else "#1E3A5F")
+        )
+    }
+
+    private fun toggleSerialRecording() {
+        if (serial.isRecording()) {
+            val saved = serial.stopRecording()
+            val label = saved?.name ?: "serial log"
+            Toast.makeText(this, "Saved $label", Toast.LENGTH_SHORT).show()
+        } else {
+            val started = serial.startRecording()
+            if (started != null) {
+                Toast.makeText(this, "Recording raw serial -> ${started.name}", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Could not start serial recording", Toast.LENGTH_SHORT).show()
+            }
+        }
+        if (showRaw) {
+            updateRawDiagnosticsStrip(latestMetrics, LiveTelemetryBus.diagnostics.value)
+        }
+        if (screenMode == ScreenMode.HOME) {
+            refreshHomeDashboard()
+        }
+    }
+
+    private fun showSerialReplayDialog() {
+        val recordings = serial.listRecordings()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 16, 24, 16)
+        }
+
+        val intro = TextView(this).apply {
+            text = "Record live serial sessions to local storage and replay them at real-time speed to test Aurora Chase, Rocket Fighter Chase, or pace views off the rower."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, 12)
+        }
+        container.addView(intro)
+
+        var dialog: AlertDialog? = null
+
+        val recToggleLabel = if (serial.isRecording()) "■ STOP RECORDING RAW SERIAL" else "● START RECORDING RAW SERIAL"
+        val recToggleBg = if (serial.isRecording()) "#DC2626" else "#991B1B"
+        val recBtn = pill(recToggleLabel, Color.parseColor(recToggleBg), Color.WHITE) {
+            toggleSerialRecording()
+            dialog?.dismiss()
+        }
+        container.addView(recBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 10 })
+
+        if (serial.isReplaying()) {
+            val stopReplayBtn = pill("■ STOP ACTIVE REPLAY", Color.parseColor("#D97706"), Color.WHITE) {
+                serial.stopReplay()
+                Toast.makeText(this, "Replay stopped", Toast.LENGTH_SHORT).show()
+                if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+                dialog?.dismiss()
+            }
+            container.addView(stopReplayBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 12 })
+        }
+
+        val listTitle = TextView(this).apply {
+            text = "SAVED SERIAL LOGS (${recordings.size})"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(0, 4, 0, 8)
+        }
+        container.addView(listTitle)
+
+        if (recordings.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "No recorded logs yet. Tap START RECORDING above (or ● REC inside RAW debug) during a row to capture one."
+                textSize = 13f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setPadding(4, 6, 4, 8)
+            }
+            container.addView(empty)
+        } else {
+            val sdf = SimpleDateFormat("MMM d, h:mm a", Locale.US)
+            for (file in recordings) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, 6, 0, 6)
+                }
+                val kb = (file.length() / 1024.0).coerceAtLeast(0.1)
+                val info = TextView(this).apply {
+                    text = "${file.name}\n${sdf.format(Date(file.lastModified()))} • %.1f KB".format(kb)
+                    textSize = 13f
+                    setTextColor(Color.WHITE)
+                }
+                row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+
+                val playBtn = pill("▶ PLAY", Color.parseColor("#0F766E"), Color.WHITE) {
+                    dialog?.dismiss()
+                    startSerialReplayIntoGame(file)
+                }
+                row.addView(playBtn, wrapEnd(6))
+
+                val delBtn = pill("DEL", Color.parseColor("#7F1D1D"), Color.WHITE) {
+                    file.delete()
+                    dialog?.dismiss()
+                    showSerialReplayDialog()
+                }
+                row.addView(delBtn)
+                container.addView(row)
+            }
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("📼 Serial Record & Replay")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun startSerialReplayIntoGame(file: File) {
+        if (simEnabled) {
+            simEnabled = false
+            simBtn.text = "SIM"
+            (simBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#334155"))
+        }
+        if (screenMode != ScreenMode.ACTIVE_ROW) {
+            launchPreferredGameFromWorkout()
+        }
+        val ok = serial.startReplay(file) {
+            runOnUiThread {
+                Toast.makeText(this, "Finished replay: ${file.name}", Toast.LENGTH_SHORT).show()
+                if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+            }
+        }
+        if (ok) {
+            Toast.makeText(this, "Replaying ${file.name} at 1x speed", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Could not open ${file.name}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showHistoryDialog() {
@@ -2876,8 +3119,14 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(presetRow)
 
+        val diag = LiveTelemetryBus.diagnostics.value
+        val echoLine = when {
+            diag.confirmedDrag > 0 && diag.dragConfirmed -> "Brake echo confirmed (rl ${diag.confirmedDrag} ✓)."
+            diag.pendingDrag > 0 -> "Waiting for brake echo (Ql -> rl ${diag.pendingDrag})..."
+            else -> "Verified via Ql -> rl echo."
+        }
         val note = TextView(this).apply {
-            text = "Sends Cl <drag> directly to the electromagnetic brake controller. Circuits auto-adjust drag per phase."
+            text = "Sends Cl <drag> + Ql to the electromagnetic brake controller. $echoLine Circuits auto-adjust drag per phase."
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER

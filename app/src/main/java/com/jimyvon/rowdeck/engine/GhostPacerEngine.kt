@@ -5,9 +5,11 @@ import com.jimyvon.rowdeck.model.AwardBadge
 import com.jimyvon.rowdeck.model.GhostState
 import com.jimyvon.rowdeck.model.RowGoal
 import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.StrokePhase
 import com.jimyvon.rowdeck.model.WorkoutSample
 import com.jimyvon.rowdeck.model.WorkoutSession
 import com.jimyvon.rowdeck.model.WorkoutSummary
+import kotlin.math.max
 import kotlin.math.sin
 
 /**
@@ -21,6 +23,15 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
     private var sessionStartMs: Long = 0L
     private val currentSamples = mutableListOf<WorkoutSample>()
     private var lastSampleSec: Double = -10.0
+
+    // Simulator derived-metric accumulators (reset on each new simulated row)
+    private var simCalories: Double = 0.0
+    private var simPeakWatts: Int = 0
+    private var simStrokePeakWatts: Double = 0.0
+    private var simHeldStrokePeakWatts: Double = 0.0
+    private var simWattsSum: Double = 0.0
+    private var simWattsSec: Double = 0.0
+    private var simWasDriving: Boolean = false
 
     var yesterdaySession: WorkoutSession? = null
         private set
@@ -158,12 +169,15 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
         reloadGhosts(activeProfile)
         val stats = db.getProfileStats(activeProfile)
 
+        val effectivePeakWatts = max(peakWatts, finalMetrics.peakWatts)
         return WorkoutSummary(
             sessionId = savedId,
             distanceMeters = totalDist,
             durationSeconds = totalSec,
             avgSplitSeconds = avgSplit,
-            peakWatts = peakWatts,
+            avgWatts = finalMetrics.avgWatts,
+            peakWatts = effectivePeakWatts,
+            calories = finalMetrics.calories,
             goalLabel = goal.label,
             badges = badges,
             streakDays = stats.streakDays,
@@ -175,12 +189,25 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
 
     /** Generates a realistic Zone 2 stroke simulation when testing off the rower. */
     fun stepSimulator(elapsedSec: Double, prevDistance: Double, dtSec: Double): RowingMetrics {
+        if (elapsedSec <= dtSec + 0.05 || prevDistance <= 0.1) {
+            simCalories = 0.0
+            simPeakWatts = 0
+            simStrokePeakWatts = 0.0
+            simHeldStrokePeakWatts = 0.0
+            simWattsSum = 0.0
+            simWattsSec = 0.0
+            simWasDriving = false
+        }
+
         val wave = sin(elapsedSec * 0.12) * 3.0
         val split = 131.5 + wave // ~2:11.5 / 500m
         val spm = 20 + (sin(elapsedSec * 0.25) * 1.5).toInt()
         val baseWatts = (2.80 / Math.pow(split / 500.0, 3.0))
         // Simulate realistic drive (38%) / recovery (62%) stroke cycle for oar & craft animation
-        val strokesPerSec = (spm.coerceAtLeast(16) / 60.0)
+        val strokeCycleSec = 60.0 / spm.coerceAtLeast(16)
+        val driveTimeSec = strokeCycleSec * 0.38
+        val recoveryTimeSec = strokeCycleSec * 0.62
+        val strokesPerSec = 1.0 / strokeCycleSec
         val cyclePhase = (elapsedSec * strokesPerSec) % 1.0
         val driving = cyclePhase < 0.38
         val handleNorm = if (driving) {
@@ -189,8 +216,38 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             (1.0 - (cyclePhase - 0.38) / 0.62).toFloat().coerceIn(0f, 1f)
         }
         val driveSurge = if (driving) sin((cyclePhase / 0.38) * Math.PI) * 55.0 else 0.0
-        val watts = (baseWatts + driveSurge).toInt()
+        val instantWatts = if (driving) baseWatts + driveSurge else 0.0
+
+        // Hold per-stroke peak drive watts across recovery just like live telemetry
+        if (driving) {
+            if (!simWasDriving) simStrokePeakWatts = 0.0
+            if (instantWatts > simStrokePeakWatts) simStrokePeakWatts = instantWatts
+            if (simStrokePeakWatts > simHeldStrokePeakWatts) simHeldStrokePeakWatts = simStrokePeakWatts
+        } else if (simWasDriving && simStrokePeakWatts > 0.0) {
+            simHeldStrokePeakWatts = simStrokePeakWatts
+        }
+        simWasDriving = driving
+
+        val displayWatts = (if (simHeldStrokePeakWatts > 0.0) simHeldStrokePeakWatts else baseWatts).toInt()
+        if (displayWatts > simPeakWatts) simPeakWatts = displayWatts
+        simWattsSum += baseWatts * dtSec
+        simWattsSec += dtSec
+        val avgWatts = if (simWattsSec > 0.1) (simWattsSum / simWattsSec).toInt() else displayWatts
+        simCalories += ((4.0 * baseWatts + 300.0) / 3600.0) * dtSec
+
         val dist = prevDistance + (500.0 / split) * dtSec
+        val avgSplit = if (dist >= 5.0 && elapsedSec >= 1.0) {
+            (elapsedSec / (dist / 500.0)).coerceIn(60.0, 420.0)
+        } else {
+            split
+        }
+        val phase = when {
+            driving && cyclePhase < 0.06 -> StrokePhase.CATCH
+            driving -> StrokePhase.DRIVE
+            cyclePhase < 0.44 -> StrokePhase.FINISH
+            else -> StrokePhase.RECOVERY
+        }
+
         com.jimyvon.rowdeck.telemetry.LiveTelemetryBus.publishHandle(
             posNorm = handleNorm,
             isDriving = driving,
@@ -201,13 +258,23 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
         return RowingMetrics(
             distanceMeters = dist,
             splitSecondsPer500m = split,
-            watts = watts,
+            avgSplitSecondsPer500m = avgSplit,
+            watts = displayWatts,
+            avgWatts = avgWatts,
+            peakWatts = simPeakWatts,
+            strokePeakWatts = simHeldStrokePeakWatts.toInt(),
+            calories = simCalories,
             spm = spm,
             elapsedSeconds = elapsedSec,
             profileName = activeProfile,
             source = RowingMetrics.Source.SIMULATOR,
             handlePosNorm = handleNorm,
-            isDriving = driving
+            isDriving = driving,
+            driveTimeSec = driveTimeSec,
+            recoveryTimeSec = recoveryTimeSec,
+            driveRecoveryRatio = recoveryTimeSec / driveTimeSec,
+            strokeLengthM = 1.32,
+            strokePhase = phase
         )
     }
 
