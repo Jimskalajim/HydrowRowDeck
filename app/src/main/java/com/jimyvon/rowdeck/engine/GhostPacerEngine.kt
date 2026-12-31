@@ -3,8 +3,11 @@ package com.jimyvon.rowdeck.engine
 import com.jimyvon.rowdeck.data.WorkoutDatabase
 import com.jimyvon.rowdeck.model.AwardBadge
 import com.jimyvon.rowdeck.model.GhostState
+import com.jimyvon.rowdeck.model.HrAnalyticsState
+import com.jimyvon.rowdeck.model.RollingIndexSummary
 import com.jimyvon.rowdeck.model.RowGoal
 import com.jimyvon.rowdeck.model.RowingMetrics
+import com.jimyvon.rowdeck.model.StrokeIqLiveState
 import com.jimyvon.rowdeck.model.StrokePhase
 import com.jimyvon.rowdeck.model.WorkoutSample
 import com.jimyvon.rowdeck.model.WorkoutSession
@@ -85,7 +88,9 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
         peakWatts: Int,
         finalMetrics: RowingMetrics,
         avgHr: Int = 0,
-        maxHr: Int = 0
+        maxHr: Int = 0,
+        strokeIq: StrokeIqLiveState? = null,
+        hrAnalytics: HrAnalyticsState? = null
     ): WorkoutSummary? {
         if (!isRacing) return null
         isRacing = false
@@ -155,21 +160,66 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             }
         }
 
+        val priorRolling = db.getRolling30DayIndex(activeProfile)
+        val effectivePeakWatts = max(peakWatts, finalMetrics.peakWatts)
+        val effectiveCalories = if (hrAnalytics != null && hrAnalytics.connected && hrAnalytics.hrCalories >= 1.0) {
+            hrAnalytics.hrCalories
+        } else {
+            finalMetrics.calories
+        }
+
+        val qualPrecision = if (strokeIq != null && (totalSec >= 115.0 || strokeIq.strokeSamplesCount >= 30)) {
+            strokeIq.precisionScore
+        } else {
+            0
+        }
+        val qualPower = if (strokeIq != null && strokeIq.best7StrokeWatts > 10.0) {
+            strokeIq.powerScore
+        } else {
+            0
+        }
+        val qualEndurance = if (strokeIq != null && strokeIq.hasQualified5Min) {
+            strokeIq.enduranceScore
+        } else {
+            0
+        }
+        val powerPrHit = qualPower > 0 && qualPower > priorRolling.power30d
+        val endurancePrHit = qualEndurance > 0 && qualEndurance > priorRolling.endurance30d
+
         val savedId = if (currentSamples.size >= 2 && totalDist >= 5.0) {
             // Check if saving keeps/builds a multi-day streak
             val previewStreak = db.getStreakDays(activeProfile)
             if (previewStreak >= 1 && !badges.contains(AwardBadge.STREAK_KEPT)) {
                 badges.add(AwardBadge.STREAK_KEPT)
             }
-            db.saveWorkout(sessionStartMs, activeProfile, currentSamples, badges, avgHr, maxHr)
+            db.saveWorkout(
+                startedAtMs = sessionStartMs,
+                profileName = activeProfile,
+                samples = currentSamples,
+                badges = badges,
+                avgHr = avgHr,
+                maxHr = maxHr,
+                precisionScore = qualPrecision,
+                powerScore = qualPower,
+                enduranceScore = qualEndurance,
+                indexScore = strokeIq?.overallScore ?: 0,
+                best7Watts = strokeIq?.best7StrokeWatts ?: 0.0,
+                best5mWatts = strokeIq?.best5MinWatts ?: 0.0,
+                avgWatts = finalMetrics.avgWatts,
+                peakWatts = effectivePeakWatts,
+                calories = effectiveCalories
+            )
         } else {
             -1L
         }
 
         reloadGhosts(activeProfile)
         val stats = db.getProfileStats(activeProfile)
+        val updatedRolling = db.getRolling30DayIndex(activeProfile).copy(
+            powerPrHit = powerPrHit,
+            endurancePrHit = endurancePrHit
+        )
 
-        val effectivePeakWatts = max(peakWatts, finalMetrics.peakWatts)
         return WorkoutSummary(
             sessionId = savedId,
             distanceMeters = totalDist,
@@ -177,13 +227,16 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             avgSplitSeconds = avgSplit,
             avgWatts = finalMetrics.avgWatts,
             peakWatts = effectivePeakWatts,
-            calories = finalMetrics.calories,
+            calories = effectiveCalories,
             goalLabel = goal.label,
             badges = badges,
             streakDays = stats.streakDays,
             weeklyMeters = stats.weeklyMeters,
             avgHr = avgHr,
-            maxHr = maxHr
+            maxHr = maxHr,
+            strokeIq = strokeIq,
+            rollingIndex = updatedRolling,
+            hrAnalytics = hrAnalytics
         )
     }
 
@@ -248,12 +301,30 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             else -> StrokePhase.RECOVERY
         }
 
+        val nowWall = System.currentTimeMillis()
+        val simStrokeCount = (elapsedSec * strokesPerSec).toInt()
         com.jimyvon.rowdeck.telemetry.LiveTelemetryBus.publishHandle(
             posNorm = handleNorm,
             isDriving = driving,
             driveWatts = driveSurge.toFloat(),
-            strokeCount = (elapsedSec * strokesPerSec).toInt(),
-            nowMs = System.currentTimeMillis()
+            strokeCount = simStrokeCount,
+            nowMs = nowWall
+        )
+        // Synthesize realistic front-loaded haystack force sample so Stroke IQ works in Simulator mode too
+        val simForce = if (driving) {
+            val u = (cyclePhase / 0.38).coerceIn(0.0, 1.0)
+            val bell = sin(Math.pow(u, 0.78) * Math.PI)
+            ((baseWatts * 1.45) * bell).toFloat().coerceAtLeast(0f)
+        } else {
+            0f
+        }
+        com.jimyvon.rowdeck.telemetry.LiveTelemetryBus.emitDriveForceSample(
+            posNorm = handleNorm,
+            force = simForce,
+            driveWatts = instantWatts.toFloat(),
+            isDriving = driving,
+            strokeCount = simStrokeCount,
+            nowMs = nowWall
         )
         return RowingMetrics(
             distanceMeters = dist,

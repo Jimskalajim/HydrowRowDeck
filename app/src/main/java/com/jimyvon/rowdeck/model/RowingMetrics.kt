@@ -126,34 +126,113 @@ data class LiveAwardBanner(
     val durationMs: Long = 3500L
 )
 
-/** Live Bluetooth LE Heart Rate Monitor (0x180D) state. */
+/** Live Bluetooth LE Heart Rate Monitor (0x180D) state with optional RR-intervals. */
 data class HeartRateState(
     val bpm: Int = 0,
     val connected: Boolean = false,
     val deviceName: String = "",
     val status: String = "Not connected",
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val rrIntervalsMs: List<Int> = emptyList()
 ) {
     /** Approximate 5-zone intensity label for quick visual feedback. */
     val zoneLabel: String
-        get() = when {
-            bpm <= 0 -> ""
-            bpm < 110 -> "Z1"
-            bpm < 130 -> "Z2"
-            bpm < 150 -> "Z3"
-            bpm < 168 -> "Z4"
-            else -> "Z5"
-        }
+        get() = zoneLabelForMaxHr(185)
 
     val zoneColorHex: String
-        get() = when {
-            bpm <= 0 -> "#94A3B8"
-            bpm < 110 -> "#38BDF8"
-            bpm < 130 -> "#4ADE80"
-            bpm < 150 -> "#FACC15"
-            bpm < 168 -> "#FB923C"
-            else -> "#F43F5E"
+        get() = zoneColorForMaxHr(185)
+
+    fun zoneIndexForMaxHr(maxHr: Int): Int {
+        if (bpm <= 0) return 0
+        val pct = bpm.toDouble() / maxHr.coerceIn(130, 210)
+        return when {
+            pct < 0.60 -> 1
+            pct < 0.70 -> 2
+            pct < 0.80 -> 3
+            pct < 0.90 -> 4
+            else -> 5
         }
+    }
+
+    fun zoneLabelForMaxHr(maxHr: Int): String = when (zoneIndexForMaxHr(maxHr)) {
+        1 -> "Z1"
+        2 -> "Z2"
+        3 -> "Z3"
+        4 -> "Z4"
+        5 -> "Z5"
+        else -> ""
+    }
+
+    fun zoneColorForMaxHr(maxHr: Int): String = when (zoneIndexForMaxHr(maxHr)) {
+        1 -> "#38BDF8"
+        2 -> "#4ADE80"
+        3 -> "#FACC15"
+        4 -> "#FB923C"
+        5 -> "#F43F5E"
+        else -> "#94A3B8"
+    }
+}
+
+/** Real-time Stroke IQ analysis: 0..1000 Precision/Power/Endurance scores, force curve & coaching cues. */
+data class StrokeIqLiveState(
+    val overallScore: Int = 0,
+    val precisionScore: Int = 0,
+    val powerScore: Int = 0,
+    val enduranceScore: Int = 0,
+    val provisionalEndurance: Int = 0,
+    val hasQualified5Min: Boolean = false,
+    val strokeSamplesCount: Int = 0,
+    val forceCurve: FloatArray = FloatArray(24),
+    val avgForceCurve: FloatArray = FloatArray(24),
+    val peakForcePosPct: Int = 0,
+    val catchRfdScore: Int = 0,
+    val recoverySmoothnessScore: Int = 0,
+    val consistencyScore: Int = 0,
+    val formFatigueDelta: Int = 0,
+    val paceDecouplingPct: Double = 0.0,
+    val best7StrokeWatts: Double = 0.0,
+    val best5MinWatts: Double = 0.0,
+    val wattsPerKg: Double = 0.0,
+    val liveCue: String = "Row 3+ strokes for Stroke IQ",
+    val liveCueColorHex: String = "#94A3B8",
+    val coachingInsights: List<String> = emptyList()
+)
+
+/** Rolling 30-day Performance Index persisted per profile (easy days never hurt Power/Endurance PRs). */
+data class RollingIndexSummary(
+    val overallIndex: Int = 0,
+    val precision30d: Int = 0,
+    val power30d: Int = 0,
+    val endurance30d: Int = 0,
+    val best7StrokeWatts30d: Double = 0.0,
+    val best5MinWatts30d: Double = 0.0,
+    val qualifiedRows30d: Int = 0,
+    val powerPrHit: Boolean = false,
+    val endurancePrHit: Boolean = false
+)
+
+/** Detailed live & session heart-rate analytics (age-calibrated zones, W/bpm, TRIMP, HRV, HR calories). */
+data class HrAnalyticsState(
+    val connected: Boolean = false,
+    val bpm: Int = 0,
+    val maxHr: Int = 185,
+    val pctMaxHr: Int = 0,
+    val zoneIndex: Int = 0,
+    val zoneLabel: String = "",
+    val zoneName: String = "",
+    val zoneColorHex: String = "#94A3B8",
+    val zoneSeconds: IntArray = IntArray(5),
+    val avgHr: Int = 0,
+    val maxHrObserved: Int = 0,
+    val wattsPerBeat: Double = 0.0,
+    val cardiacDriftPct: Double = 0.0,
+    val trimpScore: Double = 0.0,
+    val hrvRmssdMs: Double = 0.0,
+    val hrCalories: Double = 0.0,
+    val hrr60DropBpm: Int = 0
+) {
+    val totalZoneSeconds: Int
+        get() = zoneSeconds.sum()
 }
 
 /** Summary shown in the finish-line Mission Complete card. */
@@ -170,7 +249,10 @@ data class WorkoutSummary(
     val avgHr: Int = 0,
     val maxHr: Int = 0,
     val avgWatts: Int = 0,
-    val calories: Double = 0.0
+    val calories: Double = 0.0,
+    val strokeIq: StrokeIqLiveState? = null,
+    val rollingIndex: RollingIndexSummary? = null,
+    val hrAnalytics: HrAnalyticsState? = null
 )
 
 /** Lifetime trophy-shelf stats for the active profile. */

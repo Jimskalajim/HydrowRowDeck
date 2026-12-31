@@ -318,17 +318,41 @@ class BleHeartRateClient(private val context: Context) {
         if (bytes == null || bytes.size < 2) return
         val flags = bytes[0].toInt() and 0xFF
         val isUint16 = (flags and 0x01) != 0
+        val hasEnergyExpended = (flags and 0x08) != 0
+        val hasRrIntervals = (flags and 0x10) != 0
+
+        var offset = 1
         val bpm = if (isUint16 && bytes.size >= 3) {
+            offset += 2
             (bytes[1].toInt() and 0xFF) or ((bytes[2].toInt() and 0xFF) shl 8)
         } else {
+            offset += 1
             bytes[1].toInt() and 0xFF
         }
+        if (hasEnergyExpended) {
+            offset += 2
+        }
+
+        val rrList = mutableListOf<Int>()
+        if (hasRrIntervals) {
+            while (offset + 1 < bytes.size) {
+                val rawTicks = (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+                offset += 2
+                // Standard BLE 0x2A37 RR-interval units are 1/1024 second
+                val rrMs = (rawTicks * 1000.0 / 1024.0).toInt()
+                if (rrMs in 250..2200) {
+                    rrList.add(rrMs)
+                }
+            }
+        }
+
         if (bpm in 30..240) {
             publishState(
                 connected = true,
                 bpm = bpm,
                 deviceName = activeName ?: getSavedDeviceName() ?: "HR Monitor",
-                status = "Live"
+                status = "Live",
+                rrIntervalsMs = rrList
             )
         }
     }
@@ -337,7 +361,8 @@ class BleHeartRateClient(private val context: Context) {
         connected: Boolean,
         bpm: Int,
         deviceName: String = activeName ?: "",
-        status: String
+        status: String,
+        rrIntervalsMs: List<Int> = emptyList()
     ) {
         LiveTelemetryBus.publishHeartRate(
             HeartRateState(
@@ -345,7 +370,8 @@ class BleHeartRateClient(private val context: Context) {
                 connected = connected,
                 deviceName = deviceName,
                 status = status,
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = System.currentTimeMillis(),
+                rrIntervalsMs = rrIntervalsMs
             )
         )
     }

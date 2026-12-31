@@ -26,6 +26,7 @@ import com.jimyvon.rowdeck.model.RowGoal
 import com.jimyvon.rowdeck.model.formatClock
 import com.jimyvon.rowdeck.model.formatSplit
 import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
+import com.jimyvon.rowdeck.ui.StrokeIqSidePanelView
 import com.jimyvon.rowdeck.ui.VerticalRocketView
 
 /**
@@ -43,14 +44,18 @@ class MediaGhostOverlayService : Service() {
     private lateinit var wm: WindowManager
     private var ghostStripRoot: LinearLayout? = null
     private var controlPillRoot: LinearLayout? = null
+    private var stripLayoutParams: WindowManager.LayoutParams? = null
     private var rocketView: VerticalRocketView? = null
+    private var strokeIqDock: StrokeIqSidePanelView? = null
     private var metricsLine1: TextView? = null
     private var metricsLine2: TextView? = null
     private var hrLine: TextView? = null
     private var intervalLine: TextView? = null
     private var syncBtn: TextView? = null
+    private var dataDockBtn: TextView? = null
     private var opacityBtn: TextView? = null
     private var activeMediaPackage: String? = null
+    private var showDataDock = true
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastBannerTimestamp = 0L
@@ -69,9 +74,11 @@ class MediaGhostOverlayService : Service() {
             val state = LiveTelemetryBus.ghostState.value
             val goal = LiveTelemetryBus.activeGoal.value
             val interval = LiveTelemetryBus.intervalState.value
+            val waitingForPull = LiveTelemetryBus.waitingForFirstPull.value
             val m = state.metrics
 
             val header = when {
+                waitingForPull -> "⚡ PULL TO START"
                 interval != null -> "${interval.phaseLabel} • ${formatClock(interval.phaseRemainingSec)}"
                 goal.type == RowGoal.GoalType.DISTANCE -> "GOAL ${goal.label}"
                 goal.type == RowGoal.GoalType.TIME -> {
@@ -90,17 +97,30 @@ class MediaGhostOverlayService : Service() {
                 rocketView?.triggerCelebration(banner)
             }
 
-            metricsLine1?.text = "%.0f m  •  %s".format(m.distanceMeters, formatSplit(m.splitSecondsPer500m))
-            metricsLine2?.text = "${m.spm} s/m  •  ${m.watts} W"
+            if (waitingForPull) {
+                metricsLine1?.text = "⚡ PULL TO START"
+                metricsLine2?.text = goal.label
+            } else {
+                metricsLine1?.text = "%.0f m  •  %s".format(m.distanceMeters, formatSplit(m.splitSecondsPer500m))
+                metricsLine2?.text = "${m.spm} s/m  •  ${m.watts} W"
+            }
             val hr = LiveTelemetryBus.heartRate.value
+            val hrAnalytics = LiveTelemetryBus.hrAnalytics.value
+            val iq = LiveTelemetryBus.strokeIq.value
+            val diag = LiveTelemetryBus.diagnostics.value
             hrLine?.apply {
-                if (hr.bpm > 0) {
+                if (!showDataDock && hr.bpm > 0) {
                     visibility = View.VISIBLE
-                    text = "♥ ${hr.bpm} bpm  ${hr.zoneLabel}"
-                    setTextColor(Color.parseColor(hr.zoneColorHex))
+                    val zLbl = hrAnalytics.zoneLabel.ifEmpty { hr.zoneLabel }
+                    val zCol = if (hrAnalytics.zoneLabel.isNotEmpty()) hrAnalytics.zoneColorHex else hr.zoneColorHex
+                    text = "♥ ${hr.bpm} bpm  $zLbl"
+                    setTextColor(Color.parseColor(zCol))
                 } else {
                     visibility = View.GONE
                 }
+            }
+            if (showDataDock) {
+                strokeIqDock?.update(m, iq, hrAnalytics, diag)
             }
             intervalLine?.apply {
                 if (interval != null) {
@@ -178,10 +198,10 @@ class MediaGhostOverlayService : Service() {
 
     private fun attachOverlays() {
         val dm = resources.displayMetrics
-        val stripWidth = 216
-        val stripHeight = (dm.heightPixels * 0.74f).toInt().coerceIn(360, 760)
+        val stripWidth = if (showDataDock) 256 else 216
+        val stripHeight = (dm.heightPixels * (if (showDataDock) 0.85f else 0.74f)).toInt().coerceIn(420, 920)
 
-        // 1) Touch-through Ghost Rocket Strip (right edge)
+        // 1) Touch-through Ghost Rocket + Stroke IQ Telemetry Strip (right edge)
         val strip = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             alpha = opacityModes[opacityIdx].first
@@ -249,6 +269,17 @@ class MediaGhostOverlayService : Service() {
             1f
         ))
 
+        // Right-hand Stroke IQ, Force Curve, Mechanics & Pro HR dock directly below Yesterday & Average
+        strokeIqDock = StrokeIqSidePanelView(this, overlayCompact = true).apply {
+            visibility = if (showDataDock) View.VISIBLE else View.GONE
+        }
+        strip.addView(strokeIqDock, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            setMargins(6, 4, 6, 6)
+        })
+
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -267,10 +298,11 @@ class MediaGhostOverlayService : Service() {
         ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             x = 12
-            y = 22
+            y = 28
         }
+        stripLayoutParams = stripParams
 
-        // 2) Easy-to-tap corner control pill (top-right): Opacity + 1-tap Close Media & Home
+        // 2) Easy-to-tap corner control pill (top-right): DATA+ + Opacity + 1-tap Close Media & Home
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -288,6 +320,13 @@ class MediaGhostOverlayService : Service() {
         }.apply {
             visibility = if (LiveTelemetryBus.intervalState.value != null) View.VISIBLE else View.GONE
         }
+        dataDockBtn = makePill(
+            if (showDataDock) "📊 DATA+" else "📊 SLIM",
+            Color.parseColor(if (showDataDock) "#0284C7" else "#1E293B"),
+            Color.WHITE
+        ) {
+            toggleDataDock()
+        }
         opacityBtn = makePill(opacityModes[opacityIdx].second, Color.parseColor("#1E293B"), Color.parseColor("#E2E8F0")) {
             cycleOpacity()
         }
@@ -295,6 +334,10 @@ class MediaGhostOverlayService : Service() {
             closeMediaAndReturnHome()
         }
         controls.addView(syncBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = 8 })
+        controls.addView(dataDockBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { marginEnd = 8 })
@@ -326,6 +369,26 @@ class MediaGhostOverlayService : Service() {
             Log.e(TAG, "Failed to attach ghost overlay", e)
             detachOverlays()
             stopSelf()
+        }
+    }
+
+    private fun toggleDataDock() {
+        showDataDock = !showDataDock
+        strokeIqDock?.visibility = if (showDataDock) View.VISIBLE else View.GONE
+        dataDockBtn?.text = if (showDataDock) "📊 DATA+" else "📊 SLIM"
+        (dataDockBtn?.background as? GradientDrawable)?.setColor(
+            Color.parseColor(if (showDataDock) "#0284C7" else "#1E293B")
+        )
+        val lp = stripLayoutParams
+        val root = ghostStripRoot
+        if (lp != null && root != null) {
+            val dm = resources.displayMetrics
+            lp.width = if (showDataDock) 256 else 216
+            lp.height = (dm.heightPixels * (if (showDataDock) 0.85f else 0.74f)).toInt().coerceIn(420, 920)
+            try {
+                wm.updateViewLayout(root, lp)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -384,7 +447,9 @@ class MediaGhostOverlayService : Service() {
         }
         ghostStripRoot = null
         controlPillRoot = null
+        stripLayoutParams = null
         rocketView = null
+        strokeIqDock = null
     }
 
     private fun makePill(label: String, bg: Int, fg: Int, onClick: () -> Unit): TextView =

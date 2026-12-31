@@ -2,11 +2,14 @@ package com.jimyvon.rowdeck.telemetry
 
 import com.jimyvon.rowdeck.model.GhostState
 import com.jimyvon.rowdeck.model.HeartRateState
+import com.jimyvon.rowdeck.model.HrAnalyticsState
 import com.jimyvon.rowdeck.model.IntervalLiveState
 import com.jimyvon.rowdeck.model.LiveAwardBanner
+import com.jimyvon.rowdeck.model.RollingIndexSummary
 import com.jimyvon.rowdeck.model.RowGoal
 import com.jimyvon.rowdeck.model.RowingMetrics
 import com.jimyvon.rowdeck.model.SerialDiagnostics
+import com.jimyvon.rowdeck.model.StrokeIqLiveState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +46,33 @@ object LiveTelemetryBus {
 
     private val _diagnostics = MutableStateFlow(SerialDiagnostics())
     val diagnostics: StateFlow<SerialDiagnostics> = _diagnostics.asStateFlow()
+
+    private val _strokeIq = MutableStateFlow(StrokeIqLiveState())
+    val strokeIq: StateFlow<StrokeIqLiveState> = _strokeIq.asStateFlow()
+
+    private val _hrAnalytics = MutableStateFlow(HrAnalyticsState())
+    val hrAnalytics: StateFlow<HrAnalyticsState> = _hrAnalytics.asStateFlow()
+
+    private val _rollingIndex = MutableStateFlow(RollingIndexSummary())
+    val rollingIndex: StateFlow<RollingIndexSummary> = _rollingIndex.asStateFlow()
+
+    private val _waitingForFirstPull = MutableStateFlow(false)
+    val waitingForFirstPull: StateFlow<Boolean> = _waitingForFirstPull.asStateFlow()
+
+    /** Direct high-rate (~120 Hz) drive force-curve hook for StrokeIqEngine. */
+    @Volatile
+    var onDriveForceSample: ((posNorm: Float, force: Float, driveWatts: Float, isDriving: Boolean, strokeCount: Int, nowMs: Long) -> Unit)? = null
+
+    fun emitDriveForceSample(
+        posNorm: Float,
+        force: Float,
+        driveWatts: Float,
+        isDriving: Boolean,
+        strokeCount: Int,
+        nowMs: Long
+    ) {
+        onDriveForceSample?.invoke(posNorm.coerceIn(0f, 1f), force, driveWatts.coerceAtLeast(0f), isDriving, strokeCount, nowMs)
+    }
 
     // High-frequency (~60 Hz) zero-allocation handle telemetry for 1:1 oar & thruster sync
     @Volatile var handlePosNorm: Float = 0f
@@ -98,5 +128,21 @@ object LiveTelemetryBus {
 
     fun publishDiagnostics(state: SerialDiagnostics) {
         _diagnostics.value = state
+    }
+
+    fun publishStrokeIq(state: StrokeIqLiveState) {
+        _strokeIq.value = state
+    }
+
+    fun publishHrAnalytics(state: HrAnalyticsState) {
+        _hrAnalytics.value = state
+    }
+
+    fun publishRollingIndex(state: RollingIndexSummary) {
+        _rollingIndex.value = state
+    }
+
+    fun setWaitingForFirstPull(waiting: Boolean) {
+        _waitingForFirstPull.value = waiting
     }
 }

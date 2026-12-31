@@ -731,6 +731,16 @@ class RowerSerialClient(
             nowMono = nowMono
         )
 
+        // Stream ~120 Hz force-curve sample directly into StrokeIqEngine
+        LiveTelemetryBus.emitDriveForceSample(
+            posNorm = latestHandlePosNorm,
+            force = handleForce.toFloat(),
+            driveWatts = lastInstantDriveWatts,
+            isDriving = isDrivingNow,
+            strokeCount = strokeCount,
+            nowMs = nowWall
+        )
+
         // Publish 60 Hz handle state for silky 1:1 oar & craft animation without allocations
         if (nowMono - lastHandleEmitMonoMs >= 16L) {
             lastHandleEmitMonoMs = nowMono
@@ -935,6 +945,16 @@ class RowerSerialClient(
             driveWatts = if (driving) instPower else 0.0,
             sampleIdx = sampleIdx,
             nowMono = nowMono
+        )
+
+        // Stream force-curve sample for older Di/Ds firmware as well
+        LiveTelemetryBus.emitDriveForceSample(
+            posNorm = latestHandlePosNorm,
+            force = if (driving) instPower.toFloat() else 0f,
+            driveWatts = lastInstantDriveWatts,
+            isDriving = isDrivingNow,
+            strokeCount = strokeCount,
+            nowMs = nowWall
         )
 
         if (nowMono - lastHandleEmitMonoMs >= 16L) {

@@ -2,15 +2,47 @@ package com.jimyvon.rowdeck.data
 
 import android.content.Context
 
+enum class ProfileSex(val code: String, val label: String) {
+    UNSPECIFIED("U", "Unspecified"),
+    MALE("M", "Male"),
+    FEMALE("F", "Female");
+
+    companion object {
+        fun fromCode(raw: String?): ProfileSex =
+            values().firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: UNSPECIFIED
+    }
+}
+
 data class FamilyProfile(
     val name: String,
     val accentHex: String,
-    val showOnLeaderboard: Boolean
-)
+    val showOnLeaderboard: Boolean,
+    val age: Int = 0,
+    val sex: ProfileSex = ProfileSex.UNSPECIFIED,
+    val weightLbs: Int = 0
+) {
+    /** Personalized max HR using Tanaka (208 - 0.7 * age) when age is set, else 185 bpm. */
+    val maxHrBpm: Int
+        get() = if (age in 10..99) (208.0 - 0.7 * age).toInt().coerceIn(130, 210) else 185
+
+    val weightKg: Double
+        get() = if (weightLbs in 50..500) weightLbs * 0.45359237 else 0.0
+
+    val hasBiometrics: Boolean
+        get() = age in 10..99 || sex != ProfileSex.UNSPECIFIED || weightLbs in 50..500
+
+    fun biometricsSummary(): String {
+        val parts = mutableListOf<String>()
+        if (age in 10..99) parts.add("${age}y")
+        if (sex != ProfileSex.UNSPECIFIED) parts.add(sex.label)
+        if (weightLbs in 50..500) parts.add("${weightLbs} lb")
+        return if (parts.isEmpty()) "No biometrics set" else parts.joinToString(" • ")
+    }
+}
 
 /**
- * Lightweight SharedPreferences-backed store for family rower profiles
- * and per-profile opt-in leaderboard visibility.
+ * Lightweight SharedPreferences-backed store for family rower profiles,
+ * optional age/sex/weight biometrics, and per-profile opt-in leaderboard visibility.
  */
 class ProfileStore(context: Context) {
 
@@ -38,7 +70,10 @@ class ProfileStore(context: Context) {
                 FamilyProfile(
                     name = parts[0],
                     accentHex = parts[1],
-                    showOnLeaderboard = parts[2] == "1"
+                    showOnLeaderboard = parts[2] == "1",
+                    age = parts.getOrNull(3)?.toIntOrNull()?.takeIf { it in 10..99 } ?: 0,
+                    sex = ProfileSex.fromCode(parts.getOrNull(4)),
+                    weightLbs = parts.getOrNull(5)?.toIntOrNull()?.takeIf { it in 50..500 } ?: 0
                 )
             } else {
                 null
@@ -58,7 +93,13 @@ class ProfileStore(context: Context) {
         prefs.edit().putString(KEY_ACTIVE, name.trim()).apply()
     }
 
-    fun addProfile(name: String, showOnLeaderboard: Boolean): FamilyProfile? {
+    fun addProfile(
+        name: String,
+        showOnLeaderboard: Boolean,
+        age: Int = 0,
+        sex: ProfileSex = ProfileSex.UNSPECIFIED,
+        weightLbs: Int = 0
+    ): FamilyProfile? {
         val clean = name.trim().replace("|", "").replace("\n", "")
         if (clean.isEmpty()) return null
         val current = getProfiles().toMutableList()
@@ -66,10 +107,41 @@ class ProfileStore(context: Context) {
             return current.first { it.name.equals(clean, ignoreCase = true) }
         }
         val color = PALETTE[current.size % PALETTE.size]
-        val created = FamilyProfile(clean, color, showOnLeaderboard)
+        val created = FamilyProfile(
+            name = clean,
+            accentHex = color,
+            showOnLeaderboard = showOnLeaderboard,
+            age = age.takeIf { it in 10..99 } ?: 0,
+            sex = sex,
+            weightLbs = weightLbs.takeIf { it in 50..500 } ?: 0
+        )
         current.add(created)
         saveProfiles(current)
         return created
+    }
+
+    fun updateProfileBiometrics(
+        name: String,
+        age: Int,
+        sex: ProfileSex,
+        weightLbs: Int
+    ): FamilyProfile? {
+        val cleanAge = age.takeIf { it in 10..99 } ?: 0
+        val cleanWeight = weightLbs.takeIf { it in 50..500 } ?: 0
+        var updatedProfile: FamilyProfile? = null
+        val updated = getProfiles().map { p ->
+            if (p.name.equals(name, ignoreCase = true)) {
+                val next = p.copy(age = cleanAge, sex = sex, weightLbs = cleanWeight)
+                updatedProfile = next
+                next
+            } else {
+                p
+            }
+        }
+        if (updatedProfile != null) {
+            saveProfiles(updated)
+        }
+        return updatedProfile
     }
 
     fun setLeaderboardOptIn(name: String, optIn: Boolean) {
@@ -115,7 +187,7 @@ class ProfileStore(context: Context) {
 
     private fun saveProfiles(list: List<FamilyProfile>) {
         val encoded = list.joinToString("\n") { p ->
-            "${p.name}|${p.accentHex}|${if (p.showOnLeaderboard) "1" else "0"}"
+            "${p.name}|${p.accentHex}|${if (p.showOnLeaderboard) "1" else "0"}|${p.age}|${p.sex.code}|${p.weightLbs}"
         }
         prefs.edit().putString(KEY_PROFILES, encoded).apply()
     }

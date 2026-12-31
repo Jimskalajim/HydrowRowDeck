@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -23,7 +24,10 @@ import android.view.WindowManager
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -33,11 +37,13 @@ import androidx.core.app.ActivityCompat
 import com.jimyvon.rowdeck.ble.BleHeartRateClient
 import com.jimyvon.rowdeck.data.FamilyProfile
 import com.jimyvon.rowdeck.data.LauncherPrefs
+import com.jimyvon.rowdeck.data.ProfileSex
 import com.jimyvon.rowdeck.data.ProfileStore
 import com.jimyvon.rowdeck.data.PullToStartMode
 import com.jimyvon.rowdeck.data.WallpaperTheme
 import com.jimyvon.rowdeck.data.WorkoutDatabase
 import com.jimyvon.rowdeck.engine.GhostPacerEngine
+import com.jimyvon.rowdeck.engine.StrokeIqEngine
 import com.jimyvon.rowdeck.model.CircuitIntensity
 import com.jimyvon.rowdeck.model.GhostState
 import com.jimyvon.rowdeck.model.IntervalLiveState
@@ -53,13 +59,17 @@ import com.jimyvon.rowdeck.overlay.MediaGhostOverlayService
 import com.jimyvon.rowdeck.serial.RowerSerialClient
 import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
 import com.jimyvon.rowdeck.ui.AuroraChaseView
+import com.jimyvon.rowdeck.ui.ForceCurveMiniView
 import com.jimyvon.rowdeck.ui.HomeCardItem
 import com.jimyvon.rowdeck.ui.HomeDashboardView
+import com.jimyvon.rowdeck.ui.HrZoneBarView
+import com.jimyvon.rowdeck.ui.PerformanceIndexRingView
 import com.jimyvon.rowdeck.ui.PredatorChaseView
 import com.jimyvon.rowdeck.ui.ProfilePickerView
 import com.jimyvon.rowdeck.ui.ScenicWallpaperView
 import com.jimyvon.rowdeck.ui.ScenicWaterView
 import com.jimyvon.rowdeck.ui.ScreensaverOverlayView
+import com.jimyvon.rowdeck.ui.StrokeIqSidePanelView
 import com.jimyvon.rowdeck.ui.VerticalRocketView
 import com.jimyvon.rowdeck.ui.VideoWorkoutPlayerView
 import java.io.File
@@ -96,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileStore: ProfileStore
     private lateinit var launcherPrefs: LauncherPrefs
     private lateinit var engine: GhostPacerEngine
+    private lateinit var strokeIqEngine: StrokeIqEngine
     private lateinit var serial: RowerSerialClient
     private lateinit var hrClient: BleHeartRateClient
 
@@ -141,7 +152,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var waterBtn: TextView
     private lateinit var chaseBtn: TextView
     private lateinit var auroraBtn: TextView
+    private lateinit var iqBtn: TextView
     private lateinit var simBtn: TextView
+    private lateinit var activeIqPanel: StrokeIqSidePanelView
 
     private val handler = Handler(Looper.getMainLooper())
     private var screenMode: ScreenMode = ScreenMode.PROFILE_PICKER
@@ -161,7 +174,9 @@ class MainActivity : AppCompatActivity() {
     private var auroraMode = false
     private var isInForeground = false
     private var ghostOverlayActive = false
+    private var armedForFirstPull = false
     private var pendingSummary: WorkoutSummary? = null
+    private var showIqPanel = true
     private var showRaw = false
     private var simEnabled = false
     private var simElapsedSec = 0.0
@@ -255,6 +270,25 @@ class MainActivity : AppCompatActivity() {
             val effectivePeak = maxOf(live.watts, live.peakWatts)
             if (effectivePeak > peakWattsThisRow) peakWattsThisRow = effectivePeak
 
+            // Start armed streaming-app workout cleanly on the user's very first handle pull
+            if (armedForFirstPull && !engine.isRacing && (live.watts >= 20 || live.spm > 0)) {
+                armedForFirstPull = false
+                LiveTelemetryBus.setWaitingForFirstPull(false)
+                serial.resetMetrics()
+                strokeIqEngine.resetSession()
+                resetAwardTrackers()
+                simElapsedSec = 0.0
+                simDistM = 0.0
+                engine.startSession(currentProfile.name)
+                if (activeCircuit != null) {
+                    circuitWallClockStartMs = System.currentTimeMillis()
+                    lastIntervalPhaseIdx = -1
+                }
+                startStopBtn.text = "SAVE ROW"
+                (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B45309"))
+                fireBanner("🚀 ROW STARTED!", "${activeGoal.label} — let's go!", "#10B981")
+            }
+
             val state = engine.computeState(live, LiveTelemetryBus.serviceConnected.value)
             LiveTelemetryBus.publishGhostState(state)
 
@@ -294,6 +328,16 @@ class MainActivity : AppCompatActivity() {
             }
 
             val hr = LiveTelemetryBus.heartRate.value
+            val (iqState, hrAnalytics) = strokeIqEngine.onTick(
+                metrics = live,
+                hr = hr,
+                profile = currentProfile,
+                isRacing = engine.isRacing,
+                dtSec = dtSec
+            )
+            LiveTelemetryBus.publishStrokeIq(iqState)
+            LiveTelemetryBus.publishHrAnalytics(hrAnalytics)
+
             val nowSampleMs = System.currentTimeMillis()
             if (engine.isRacing) {
                 evaluateLiveAwards(state)
@@ -346,13 +390,18 @@ class MainActivity : AppCompatActivity() {
                         metricDist.text = "%.0f m".format(m.distanceMeters)
                         metricSpm.text = "${m.spm} s/m"
                         metricDrag.text = "$displayDrag ▾"
+                        if (showIqPanel && ::activeIqPanel.isInitialized) {
+                            activeIqPanel.update(m, iqState, hrAnalytics, diag)
+                        }
                         if (showRaw) {
                             updateRawDiagnosticsStrip(m, diag)
                         }
                         if (hr.bpm > 0) {
-                            metricHrLabel.text = if (hr.zoneLabel.isNotEmpty()) "♥ HR • ${hr.zoneLabel}" else "♥ HR"
+                            val zLbl = hrAnalytics.zoneLabel.ifEmpty { hr.zoneLabel }
+                            val zCol = if (hrAnalytics.zoneLabel.isNotEmpty()) hrAnalytics.zoneColorHex else hr.zoneColorHex
+                            metricHrLabel.text = if (zLbl.isNotEmpty()) "♥ HR • $zLbl ${hrAnalytics.pctMaxHr}%" else "♥ HR"
                             metricHr.text = "${hr.bpm} ▾"
-                            metricHr.setTextColor(Color.parseColor(hr.zoneColorHex))
+                            metricHr.setTextColor(Color.parseColor(zCol))
                         } else if (hr.connected) {
                             metricHrLabel.text = "♥ HR (LINKED)"
                             metricHr.text = "-- ▾"
@@ -458,10 +507,15 @@ class MainActivity : AppCompatActivity() {
         currentProfile = profileStore.getActiveProfile()
 
         engine = GhostPacerEngine(db)
+        strokeIqEngine = StrokeIqEngine()
+        LiveTelemetryBus.onDriveForceSample = { posNorm, force, driveWatts, isDriving, strokeCount, nowMs ->
+            strokeIqEngine.onForceSample(posNorm, force, driveWatts, isDriving, strokeCount, nowMs)
+        }
         if (db.getRecentSessions(null, 1).isEmpty()) {
             db.seedDemoHistoryIfEmpty(currentProfile.name)
         }
         engine.reloadGhosts(currentProfile.name)
+        LiveTelemetryBus.publishRollingIndex(db.getRolling30DayIndex(currentProfile.name))
 
         serial = RowerSerialClient(
             onStatus = { msg ->
@@ -574,6 +628,8 @@ class MainActivity : AppCompatActivity() {
         val returningFromOverlay = ghostOverlayActive
         if (ghostOverlayActive) {
             ghostOverlayActive = false
+            armedForFirstPull = false
+            LiveTelemetryBus.setWaitingForFirstPull(false)
             MediaGhostOverlayService.hide(this)
             launcherPrefs.markActiveNow()
         }
@@ -634,6 +690,7 @@ class MainActivity : AppCompatActivity() {
             auroraView.releaseAudio()
         }
         MediaGhostOverlayService.hide(this)
+        LiveTelemetryBus.onDriveForceSample = null
         handler.removeCallbacks(uiTick)
         serial.stop()
         if (::hrClient.isInitialized) {
@@ -885,6 +942,9 @@ class MainActivity : AppCompatActivity() {
         startStopBtn = pill("START ROW", Color.parseColor("#0284C7"), Color.WHITE) { toggleRow() }
         topBar.addView(startStopBtn, wrapEnd(6))
 
+        iqBtn = pill("📊 IQ", Color.parseColor("#0284C7"), Color.WHITE) { toggleIqPanel() }
+        topBar.addView(iqBtn, wrapEnd(4))
+
         simBtn = pill("SIM", Color.parseColor("#334155"), Color.WHITE) { toggleSim() }
         topBar.addView(simBtn, wrapEnd(4))
 
@@ -1081,7 +1141,26 @@ class MainActivity : AppCompatActivity() {
         rocketView.visibility = View.VISIBLE
         chaseView.visibility = View.GONE
         auroraView.visibility = View.GONE
-        root.addView(canvasWrap, LinearLayout.LayoutParams(
+
+        // Main arena row: full-bleed race canvas + collapsible right-hand Stroke IQ & Pro HR dock
+        val arenaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        arenaRow.addView(canvasWrap, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            1f
+        ))
+
+        activeIqPanel = StrokeIqSidePanelView(this, overlayCompact = false).apply {
+            visibility = if (showIqPanel) View.VISIBLE else View.GONE
+        }
+        arenaRow.addView(activeIqPanel, LinearLayout.LayoutParams(
+            272,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ).apply { marginStart = 10 })
+
+        root.addView(arenaRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             0,
             1f
@@ -1149,7 +1228,10 @@ class MainActivity : AppCompatActivity() {
                     launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_WORKOUTS, cardId)
                     applyCircuit(workout)
                     circuitWallClockStartMs = 0L
-                    launchPreferredGameFromWorkout()
+                    showBackdropPicker(
+                        titleLabel = "${workout.name} (${workout.totalMinutesLabel})",
+                        allowKeepCurrent = false
+                    )
                 }
             )
         }
@@ -1290,7 +1372,24 @@ class MainActivity : AppCompatActivity() {
             hr.connected -> "${hr.deviceName} connected"
             else -> "Pair Apple Watch or BLE strap"
         }
+        val rolling = db.getRolling30DayIndex(name)
+        LiveTelemetryBus.publishRollingIndex(rolling)
+        val iqSub = if (rolling.overallIndex > 0) {
+            "Index ${rolling.overallIndex} • P ${rolling.precision30d} • W ${rolling.power30d} • E ${rolling.endurance30d}"
+        } else {
+            "30-day Precision, Power & Endurance"
+        }
         val settingsCards = listOf(
+            HomeCardItem(
+                id = "set_stroke_iq",
+                icon = "📊",
+                title = "Stroke IQ Index",
+                subtitle = iqSub,
+                accentHex = "#38BDF8"
+            ) {
+                recordSettingsCard("set_stroke_iq")
+                showPerformanceIndexDialog()
+            },
             HomeCardItem(
                 id = "set_wallpaper",
                 icon = "🖼️",
@@ -1755,6 +1854,7 @@ class MainActivity : AppCompatActivity() {
         (profileBtn.background as? GradientDrawable)?.setStroke(2, Color.parseColor(profile.accentHex))
         serial.setProfile(profile.name)
         engine.reloadGhosts(profile.name)
+        LiveTelemetryBus.publishRollingIndex(db.getRolling30DayIndex(profile.name))
         chaseView.setProfile(profile.name)
         auroraView.setProfile(profile.name)
         applyCurrentWallpaper()
@@ -1778,7 +1878,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Tap a name to switch. Use ✎ to rename (keeps history) or ✕ to delete."
+            text = "Tap a name to switch. Use ⚖️ for Age/Sex/Weight, ✎ to rename (keeps history), or ✕ to delete."
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, 0, 0, 12)
@@ -1793,12 +1893,13 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, 6, 0, 6)
             }
+            val bioTag = if (p.hasBiometrics) "\n${p.biometricsSummary()} • Max HR ${p.maxHrBpm}" else "\nTap ⚖️ to set Age/Sex/Weight"
             val selectBtn = TextView(this).apply {
-                text = if (isCurrent) "✓  ${p.name}" else "    ${p.name}"
-                textSize = 16f
+                text = (if (isCurrent) "✓  ${p.name}" else "    ${p.name}") + bioTag
+                textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
-                setPadding(18, 12, 18, 12)
+                setPadding(16, 10, 16, 10)
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor(if (isCurrent) "#162844" else "#0F172A"))
                     cornerRadius = 12f
@@ -1810,6 +1911,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(selectBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+
+            val bioBtn = pill("⚖️", Color.parseColor("#0F766E"), Color.WHITE) {
+                dialog?.dismiss()
+                showEditBiometricsDialog(p)
+            }
+            row.addView(bioBtn, wrapEnd(6))
 
             val boardToggle = pill(
                 if (p.showOnLeaderboard) "🏆 ON" else "Board OFF",
@@ -1902,6 +2009,76 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showEditBiometricsDialog(profile: FamilyProfile) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 16, 28, 8)
+        }
+        val info = TextView(this).apply {
+            text = "Used to normalize Power & Endurance scores (0–1,000), calculate your Tanaka Max HR & Z1–Z5 zones, and compute HR-adjusted calories."
+            textSize = 12f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, 0, 0, 12)
+        }
+        box.addView(info)
+
+        val ageInput = EditText(this).apply {
+            hint = "Age (years, e.g. 42)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            if (profile.age in 10..99) setText(profile.age.toString())
+        }
+        val weightInput = EditText(this).apply {
+            hint = "Weight (lbs, e.g. 180)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            if (profile.weightLbs in 50..500) setText(profile.weightLbs.toString())
+        }
+        val sexGroup = RadioGroup(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 8, 0, 4)
+        }
+        val rbMale = RadioButton(this).apply { id = View.generateViewId(); text = "Male  " }
+        val rbFemale = RadioButton(this).apply { id = View.generateViewId(); text = "Female  " }
+        val rbUnspec = RadioButton(this).apply { id = View.generateViewId(); text = "Unspecified" }
+        sexGroup.addView(rbMale)
+        sexGroup.addView(rbFemale)
+        sexGroup.addView(rbUnspec)
+        when (profile.sex) {
+            ProfileSex.MALE -> sexGroup.check(rbMale.id)
+            ProfileSex.FEMALE -> sexGroup.check(rbFemale.id)
+            ProfileSex.UNSPECIFIED -> sexGroup.check(rbUnspec.id)
+        }
+
+        box.addView(ageInput)
+        box.addView(weightInput)
+        box.addView(sexGroup)
+
+        AlertDialog.Builder(this)
+            .setTitle("Biometrics — ${profile.name}")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val age = ageInput.text.toString().trim().toIntOrNull() ?: 0
+                val weight = weightInput.text.toString().trim().toIntOrNull() ?: 0
+                val sex = when (sexGroup.checkedRadioButtonId) {
+                    rbMale.id -> ProfileSex.MALE
+                    rbFemale.id -> ProfileSex.FEMALE
+                    else -> ProfileSex.UNSPECIFIED
+                }
+                val updated = profileStore.updateProfileBiometrics(profile.name, age, sex, weight)
+                if (updated != null && updated.name.equals(currentProfile.name, ignoreCase = true)) {
+                    currentProfile = updated
+                    if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+                }
+                Toast.makeText(
+                    this,
+                    "Saved biometrics (${updated?.biometricsSummary() ?: "updated"})",
+                    Toast.LENGTH_SHORT
+                ).show()
+                showProfileSwitcherDialog()
+            }
+            .setNegativeButton("Cancel") { _, _ -> showProfileSwitcherDialog() }
+            .show()
+    }
+
     private fun showAddProfileDialog(enterHomeOnCreate: Boolean = false) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1911,18 +2088,54 @@ class MainActivity : AppCompatActivity() {
             hint = "Name (e.g., Alex, Guest)"
             setSingleLine(true)
         }
+        val ageInput = EditText(this).apply {
+            hint = "Age (optional, for HR zones & Stroke IQ)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val weightInput = EditText(this).apply {
+            hint = "Weight in lbs (optional)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val sexGroup = RadioGroup(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 6, 0, 6)
+        }
+        val rbMale = RadioButton(this).apply { id = View.generateViewId(); text = "Male  " }
+        val rbFemale = RadioButton(this).apply { id = View.generateViewId(); text = "Female  " }
+        val rbUnspec = RadioButton(this).apply { id = View.generateViewId(); text = "Unspecified" }
+        sexGroup.addView(rbMale)
+        sexGroup.addView(rbFemale)
+        sexGroup.addView(rbUnspec)
+        sexGroup.check(rbUnspec.id)
+
         val optInCheck = CheckBox(this).apply {
             text = "Include on Family Leaderboard"
             isChecked = true
         }
         box.addView(input)
+        box.addView(ageInput)
+        box.addView(weightInput)
+        box.addView(sexGroup)
         box.addView(optInCheck)
 
         AlertDialog.Builder(this)
             .setTitle("Add Family Profile")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Add") { _, _ ->
-                val created = profileStore.addProfile(input.text.toString(), optInCheck.isChecked)
+                val age = ageInput.text.toString().trim().toIntOrNull() ?: 0
+                val weight = weightInput.text.toString().trim().toIntOrNull() ?: 0
+                val sex = when (sexGroup.checkedRadioButtonId) {
+                    rbMale.id -> ProfileSex.MALE
+                    rbFemale.id -> ProfileSex.FEMALE
+                    else -> ProfileSex.UNSPECIFIED
+                }
+                val created = profileStore.addProfile(
+                    name = input.text.toString(),
+                    showOnLeaderboard = optInCheck.isChecked,
+                    age = age,
+                    sex = sex,
+                    weightLbs = weight
+                )
                 if (created != null) {
                     applyProfile(created, showToast = !enterHomeOnCreate)
                     if (enterHomeOnCreate) {
@@ -2225,7 +2438,10 @@ class MainActivity : AppCompatActivity() {
                         openVideoInSmartTube(workout.videoId!!, workout.videoStartSec)
                     } else {
                         circuitWallClockStartMs = 0L
-                        Toast.makeText(this@MainActivity, "${workout.name} (${circuitIntensity.label})", Toast.LENGTH_SHORT).show()
+                        showBackdropPicker(
+                            titleLabel = "${workout.name} (${workout.totalMinutesLabel})",
+                            allowKeepCurrent = (screenMode == ScreenMode.ACTIVE_ROW)
+                        )
                     }
                 }
             }
@@ -2356,7 +2572,7 @@ class MainActivity : AppCompatActivity() {
             when (g.type) {
                 RowGoal.GoalType.DISTANCE -> "🏁 Distance: ${g.label}"
                 RowGoal.GoalType.TIME -> "⏱ Time: ${g.label}"
-                RowGoal.GoalType.OPEN -> "🌊 ${g.label} (Scenic Maligne Lake Video)"
+                RowGoal.GoalType.OPEN -> "🌊 ${g.label} (Open Pace)"
             }
         }.toTypedArray()
 
@@ -2365,18 +2581,246 @@ class MainActivity : AppCompatActivity() {
             .setItems(labels) { _, which ->
                 val chosen = RowGoal.PRESETS[which]
                 applyGoal(chosen, clearCircuit = true)
-                if (chosen.type == RowGoal.GoalType.OPEN) {
-                    if (!engine.isRacing) toggleRow()
-                    openVideoInSmartTube(JUST_ROW_SCENIC_VIDEO_ID, JUST_ROW_SCENIC_START_SEC)
-                } else {
-                    if (openActiveRowOnSelect) {
-                        launchPreferredGameFromWorkout()
-                    }
-                    Toast.makeText(this, "Goal set: ${activeGoal.label}", Toast.LENGTH_SHORT).show()
-                }
+                showBackdropPicker(
+                    titleLabel = activeGoal.label,
+                    allowKeepCurrent = !openActiveRowOnSelect && screenMode == ScreenMode.ACTIVE_ROW
+                )
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /**
+     * Secondary background chooser shown after selecting a Goal or non-video Interval Circuit.
+     * Lets the rower pair any goal/circuit with either an in-app rowing game/pacer OR any
+     * installed streaming app (with Ghost HUD + Stroke IQ armed to start on the first pull).
+     */
+    private fun showBackdropPicker(titleLabel: String, allowKeepCurrent: Boolean) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(24, 16, 24, 16)
+        }
+
+        val intro = TextView(this).apply {
+            text = "Choose what to display on screen while rowing $titleLabel. Streaming apps show your Ghost HUD + Stroke IQ on the right and start the clock on your first handle pull."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, 12)
+        }
+        container.addView(intro)
+
+        var dialog: AlertDialog? = null
+
+        if (allowKeepCurrent) {
+            val keepBtn = pill("✓ KEEP CURRENT VIEW", Color.parseColor("#0F766E"), Color.WHITE) {
+                dialog?.dismiss()
+                Toast.makeText(this, "Goal set: $titleLabel", Toast.LENGTH_SHORT).show()
+            }
+            container.addView(keepBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 12 })
+        }
+
+        val gamesHeader = TextView(this).apply {
+            text = "ROWING GAMES & PACERS"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F59E0B"))
+            setPadding(0, 2, 0, 6)
+        }
+        container.addView(gamesHeader)
+
+        val gameChoices = listOf(
+            Triple("🌅  Aurora Chase", "Atmospheric side-scroller • evolving craft & HIIT flow", 3 to "game_aurora"),
+            Triple("🛸  Rocket Fighter Chase", "3D sky islands, lasers & dynamic drag", 2 to "game_fighter"),
+            Triple("🚀  Vertical Rocket Race", "Ghost pacer boosters vs yesterday & average", 0 to "game_rocket"),
+            Triple("🌊  Scenic Water Pace", "Calm water lanes & live split pacing", 1 to "game_water")
+        )
+        for ((title, sub, modePair) in gameChoices) {
+            val (viewMode, cardId) = modePair
+            val rowCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(14, 10, 14, 10)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#13233B"))
+                    cornerRadius = 10f
+                    setStroke(1, Color.parseColor("#1E3A5F"))
+                }
+                setOnClickListener {
+                    dialog?.dismiss()
+                    launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, cardId)
+                    launchGameView(viewMode, autoStart = false)
+                }
+            }
+            rowCard.addView(TextView(this).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            rowCard.addView(TextView(this).apply {
+                text = sub
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+            })
+            container.addView(rowCard, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 6 })
+        }
+
+        val streamHeader = TextView(this).apply {
+            text = "STREAMING & VIDEO (+ GHOST HUD • STARTS ON FIRST PULL)"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(0, 10, 0, 6)
+        }
+        container.addView(streamHeader)
+
+        // Built-in Maligne Lake Scenic 4K option
+        val scenicCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(14, 10, 14, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F2438"))
+                cornerRadius = 10f
+                setStroke(1, Color.parseColor("#06B6D4"))
+            }
+            setOnClickListener {
+                dialog?.dismiss()
+                armStreamingRowAndOpenScenic()
+            }
+        }
+        scenicCard.addView(TextView(this).apply {
+            text = "🌊  Scenic 4K Water (Maligne Lake)"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        scenicCard.addView(TextView(this).apply {
+            text = "SmartTube 4K scenic row + Ghost HUD • starts on first pull"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+        })
+        container.addView(scenicCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 8 })
+
+        // Installed streaming apps (Netflix, Prime Video, Disney+, SmartTube, etc.)
+        val streamingApps = getInstalledStreamingApps()
+        for (app in streamingApps) {
+            val appCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(12, 9, 14, 9)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#13233B"))
+                    cornerRadius = 10f
+                    setStroke(1, Color.parseColor(app.accentHex))
+                }
+                setOnClickListener {
+                    dialog?.dismiss()
+                    val appId = "app_${app.label.lowercase().replace(" ", "_")}"
+                    launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_APPS, appId)
+                    armStreamingRowAndLaunch(app.label, app.pkg)
+                }
+            }
+            val iconDrawable = try {
+                packageManager.getApplicationIcon(app.pkg)
+            } catch (_: Throwable) {
+                null
+            }
+            if (iconDrawable != null) {
+                val iv = ImageView(this).apply {
+                    setImageDrawable(iconDrawable)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                appCard.addView(iv, LinearLayout.LayoutParams(38, 38).apply { marginEnd = 12 })
+            } else {
+                appCard.addView(TextView(this).apply {
+                    text = app.icon
+                    textSize = 20f
+                }, wrapEnd(12))
+            }
+            val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(TextView(this).apply {
+                text = app.label
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            })
+            textCol.addView(TextView(this).apply {
+                text = "Ghost HUD + Stroke IQ • starts on first pull"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+            })
+            appCard.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            container.addView(appCard, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 6 })
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Background for $titleLabel")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun getInstalledStreamingApps(): List<AppCandidate> {
+        val candidates = listOf(
+            AppCandidate("Netflix", "com.netflix.mediaclient", "🎬", "#E50914", "Full-screen + Ghost HUD"),
+            AppCandidate("Prime Video", "com.amazon.avod.thirdpartyclient", "📺", "#00A8E1", "Full-screen + Ghost HUD"),
+            AppCandidate("Disney+", "com.disney.disneyplus", "✨", "#2563EB", "Full-screen + Ghost HUD"),
+            AppCandidate("Paramount+", "com.cbs.app", "⛰️", "#0284C7", "Full-screen + Ghost HUD"),
+            AppCandidate("SmartTube", "org.smarttube.stable", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("SmartTube", "org.smarttube.beta", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("SmartTube", "com.teamsmart.videomanager.tv", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("SmartTube", "com.liskovsoft.smarttubetv.beta", "▶️", "#EF4444", "Ad-free YouTube + Ghost HUD"),
+            AppCandidate("YouTube", "com.google.android.youtube", "▶️", "#DC2626", "Full-screen + Ghost HUD"),
+            AppCandidate("NewPipe", "org.schabi.newpipe", "📹", "#DC2626", "Full-screen + Ghost HUD"),
+            AppCandidate("Plex", "com.plexapp.android", "🎞️", "#F59E0B", "Full-screen + Ghost HUD"),
+            AppCandidate("Brave", "com.brave.browser", "🦁", "#F97316", "Browser + Ghost HUD")
+        )
+        val addedLabels = mutableSetOf<String>()
+        val result = mutableListOf<AppCandidate>()
+        for (c in candidates) {
+            if (c.label in addedLabels) continue
+            val launchIntent = packageManager.getLaunchIntentForPackage(c.pkg)
+                ?: packageManager.getLeanbackLaunchIntentForPackage(c.pkg)
+            if (launchIntent != null) {
+                addedLabels.add(c.label)
+                result.add(c)
+            }
+        }
+        return result
+    }
+
+    private fun armForStreamingFirstPull() {
+        if (!engine.isRacing) {
+            serial.resetMetrics()
+            strokeIqEngine.resetSession()
+            resetAwardTrackers()
+            simElapsedSec = 0.0
+            simDistM = 0.0
+            armedForFirstPull = true
+            LiveTelemetryBus.setWaitingForFirstPull(true)
+        }
+    }
+
+    private fun armStreamingRowAndLaunch(label: String, pkg: String) {
+        armForStreamingFirstPull()
+        launchAppFullScreen(label, pkg)
+    }
+
+    private fun armStreamingRowAndOpenScenic() {
+        armForStreamingFirstPull()
+        openVideoInSmartTube(JUST_ROW_SCENIC_VIDEO_ID, JUST_ROW_SCENIC_START_SEC)
     }
 
     private fun refreshStreakChip() {
@@ -2425,7 +2869,10 @@ class MainActivity : AppCompatActivity() {
         if (engine.isRacing) {
             finishRowAndShowSummary()
         } else {
+            armedForFirstPull = false
+            LiveTelemetryBus.setWaitingForFirstPull(false)
             serial.resetMetrics()
+            strokeIqEngine.resetSession()
             resetAwardTrackers()
             simElapsedSec = 0.0
             simDistM = 0.0
@@ -2436,8 +2883,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun finishRowAndShowSummary() {
-        val avgHr = if (hrSamplesThisRow > 0) (hrSumThisRow / hrSamplesThisRow).toInt() else 0
-        val summary = engine.stopAndSaveWithAwards(activeGoal, peakWattsThisRow, latestMetrics, avgHr, maxHrThisRow)
+        armedForFirstPull = false
+        LiveTelemetryBus.setWaitingForFirstPull(false)
+        val finalIq = strokeIqEngine.latestStrokeIq
+        val finalHr = strokeIqEngine.latestHrAnalytics
+        strokeIqEngine.markRowEnded(finalHr.bpm)
+        val avgHr = when {
+            finalHr.avgHr > 0 -> finalHr.avgHr
+            hrSamplesThisRow > 0 -> (hrSumThisRow / hrSamplesThisRow).toInt()
+            else -> 0
+        }
+        val maxHrVal = maxOf(maxHrThisRow, finalHr.maxHrObserved)
+        val summary = engine.stopAndSaveWithAwards(
+            goal = activeGoal,
+            peakWatts = peakWattsThisRow,
+            finalMetrics = latestMetrics,
+            avgHr = avgHr,
+            maxHr = maxHrVal,
+            strokeIq = finalIq,
+            hrAnalytics = finalHr
+        )
+        summary?.rollingIndex?.let { LiveTelemetryBus.publishRollingIndex(it) }
         circuitWallClockStartMs = 0L
         if (activeCircuit != null) {
             serial.setDrag(manualTargetDrag)
@@ -2502,6 +2968,167 @@ class MainActivity : AppCompatActivity() {
         }
         body.addView(statsLine)
 
+        // Stroke IQ 3-Arc Performance Index Ring + Average Force Curve vs. Ideal
+        val iq = summary.strokeIq
+        val rolling = summary.rollingIndex
+        if (iq != null && iq.strokeSamplesCount >= 2) {
+            val iqRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(12, 12, 12, 12)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#0F1E36"))
+                    cornerRadius = 14f
+                    setStroke(2, Color.parseColor("#1E3A5F"))
+                }
+            }
+
+            val ringOverall = if (rolling != null && rolling.overallIndex > 0) rolling.overallIndex else iq.overallScore
+            val ringPrec = if (rolling != null && rolling.precision30d > 0) rolling.precision30d else iq.precisionScore
+            val ringPow = if (rolling != null && rolling.power30d > 0) rolling.power30d else iq.powerScore
+            val ringEnd = when {
+                rolling != null && rolling.endurance30d > 0 -> rolling.endurance30d
+                iq.enduranceScore > 0 -> iq.enduranceScore
+                else -> iq.provisionalEndurance
+            }
+            val ringSub = if (rolling != null && rolling.overallIndex > 0) "30-DAY INDEX" else "SESSION IQ"
+            val ringView = PerformanceIndexRingView(this).apply {
+                setScores(ringOverall, ringPrec, ringPow, ringEnd, ringSub)
+            }
+            iqRow.addView(ringView, LinearLayout.LayoutParams(190, 190).apply { marginEnd = 14 })
+
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val avgCurveView = ForceCurveMiniView(this).apply {
+                updateCurve(
+                    curve = iq.avgForceCurve,
+                    peakPct = iq.peakForcePosPct,
+                    label = "AVG FORCE CURVE (${iq.strokeSamplesCount} STROKES)"
+                )
+            }
+            rightCol.addView(avgCurveView, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                118
+            ).apply { bottomMargin = 8 })
+
+            val prTags = buildList {
+                if (rolling?.powerPrHit == true) add("🔥 30d POWER PR!")
+                if (rolling?.endurancePrHit == true) add("🔥 30d ENDURANCE PR!")
+            }.joinToString("  •  ")
+            val endLabel = if (iq.hasQualified5Min) {
+                "Endurance ${iq.enduranceScore} (${"%.0f".format(iq.best5MinWatts)}W 5m)"
+            } else {
+                "Endurance ${iq.provisionalEndurance}* (row 5m to qualify)"
+            }
+            val breakdownText = TextView(this).apply {
+                text = buildString {
+                    if (prTags.isNotEmpty()) append("$prTags\n")
+                    append("Session: Precision ${iq.precisionScore} • Power ${iq.powerScore}")
+                    if (iq.best7StrokeWatts > 0) append(" (${"%.0f".format(iq.best7StrokeWatts)}W 7-str)")
+                    append("\n$endLabel")
+                    append("\nCatch RFD ${iq.catchRfdScore} • Rhythm ${iq.recoverySmoothnessScore} • Consist ${iq.consistencyScore}")
+                    if (iq.formFatigueDelta != 0 || kotlin.math.abs(iq.paceDecouplingPct) >= 1.0) {
+                        append("\nForm Fatigue ${"%+d".format(iq.formFatigueDelta)} • Pace Fade ${"%.1f".format(iq.paceDecouplingPct)}%")
+                    }
+                }
+                textSize = 11.5f
+                fontFeatureSettings = "tnum"
+                setTextColor(Color.parseColor("#CBD5E1"))
+            }
+            rightCol.addView(breakdownText)
+
+            iqRow.addView(rightCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            body.addView(iqRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10 })
+
+            if (iq.coachingInsights.isNotEmpty()) {
+                val insightsCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(14, 10, 14, 10)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#11223B"))
+                        cornerRadius = 12f
+                        setStroke(1, Color.parseColor("#38BDF8"))
+                    }
+                }
+                val insHeader = TextView(this).apply {
+                    text = "INSIGHTS ABOUT YOUR ROW"
+                    textSize = 11f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#38BDF8"))
+                    setPadding(0, 0, 0, 4)
+                }
+                insightsCard.addView(insHeader)
+                for (tip in iq.coachingInsights) {
+                    val tipView = TextView(this).apply {
+                        text = "• $tip"
+                        textSize = 12.5f
+                        setTextColor(Color.WHITE)
+                        setPadding(0, 2, 0, 2)
+                    }
+                    insightsCard.addView(tipView)
+                }
+                body.addView(insightsCard, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 10 })
+            }
+        }
+
+        // Pro Heart Rate Breakdown Card (when BLE HR strap was active)
+        val hrA = summary.hrAnalytics
+        if (hrA != null && (hrA.avgHr > 0 || hrA.totalZoneSeconds > 0)) {
+            val hrCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(14, 10, 14, 10)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1A1426"))
+                    cornerRadius = 12f
+                    setStroke(1, Color.parseColor("#F43F5E"))
+                }
+            }
+            val hrTitle = TextView(this).apply {
+                val maxPct = ((hrA.maxHrObserved * 100.0) / hrA.maxHr.coerceAtLeast(130)).toInt()
+                text = "♥ HEART RATE ANALYTICS  •  Avg ${hrA.avgHr} / Max ${hrA.maxHrObserved} bpm (${maxPct}% of ${hrA.maxHr})"
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#FDA4AF"))
+                setPadding(0, 0, 0, 6)
+            }
+            hrCard.addView(hrTitle)
+
+            val zBar = HrZoneBarView(this).apply {
+                setZones(hrA.zoneSeconds, hrA.zoneIndex)
+            }
+            hrCard.addView(zBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                12
+            ).apply { bottomMargin = 6 })
+
+            val totZ = hrA.totalZoneSeconds.coerceAtLeast(1)
+            val zonePctLine = (0 until 5).joinToString("  •  ") { idx ->
+                val pct = (hrA.zoneSeconds[idx] * 100) / totZ
+                "Z${idx + 1} ${pct}%"
+            }
+            val hrMeta = TextView(this).apply {
+                val hrvTxt = if (hrA.hrvRmssdMs >= 3.0) "  •  HRV %.0f ms".format(hrA.hrvRmssdMs) else ""
+                val driftTxt = if (kotlin.math.abs(hrA.cardiacDriftPct) >= 0.5) "  •  Drift %+.1f%%".format(hrA.cardiacDriftPct) else ""
+                val effPart = "Efficiency %.2f W/bpm  •  Load %.0f TRIMP".format(hrA.wattsPerBeat, hrA.trimpScore)
+                text = "$zonePctLine\n$effPart$driftTxt$hrvTxt"
+                textSize = 11.5f
+                fontFeatureSettings = "tnum"
+                setTextColor(Color.parseColor("#E2E8F0"))
+            }
+            hrCard.addView(hrMeta)
+            body.addView(hrCard, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10 })
+        }
+
         if (summary.badges.isNotEmpty()) {
             val awardsTitle = TextView(this).apply {
                 text = "AWARDS EARNED (${summary.badges.size})"
@@ -2554,8 +3181,65 @@ class MainActivity : AppCompatActivity() {
         body.addView(footer)
 
         AlertDialog.Builder(this)
-            .setView(body)
+            .setView(ScrollView(this).apply { addView(body) })
             .setPositiveButton("Awesome!", null)
+            .show()
+    }
+
+    private fun showPerformanceIndexDialog() {
+        val name = currentProfile.name
+        val rolling = db.getRolling30DayIndex(name)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.parseColor("#0B192C"))
+            setPadding(28, 22, 28, 20)
+        }
+
+        val ring = PerformanceIndexRingView(this).apply {
+            setScores(
+                overall = rolling.overallIndex,
+                precision = rolling.precision30d,
+                power = rolling.power30d,
+                endurance = rolling.endurance30d,
+                subtitleText = "30-DAY INDEX"
+            )
+        }
+        body.addView(ring, LinearLayout.LayoutParams(230, 230).apply { bottomMargin = 14 })
+
+        val details = TextView(this).apply {
+            text = buildString {
+                append("Rolling 30-Day Performance (${rolling.qualifiedRows30d} qualified rows)\n")
+                append("• Precision (Form & Rhythm Avg): ${if (rolling.precision30d > 0) "${rolling.precision30d} / 1000" else "Row 2m+ to qualify"}\n")
+                append("• Power (Best 7-Stroke Burst PR): ${if (rolling.power30d > 0) "${rolling.power30d} / 1000 (${"%.0f".format(rolling.best7StrokeWatts30d)} W)" else "Row 7+ strokes"}\n")
+                append("• Endurance (Best 5-Min PR): ${if (rolling.endurance30d > 0) "${rolling.endurance30d} / 1000 (${"%.0f".format(rolling.best5MinWatts30d)} W)" else "Row 5m+ to qualify"}\n\n")
+                append("Calibration (${currentProfile.name}): ${currentProfile.biometricsSummary()} • Max HR ${currentProfile.maxHrBpm} bpm")
+            }
+            textSize = 13f
+            fontFeatureSettings = "tnum"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(0, 0, 0, 12)
+        }
+        body.addView(details, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val note = TextView(this).apply {
+            text = "Easy recovery rows never drag down your 30-day Power or Endurance PRs."
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+        }
+        body.addView(note)
+
+        AlertDialog.Builder(this)
+            .setTitle("📊 Stroke IQ — $name")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNeutralButton("⚖️ Edit Age / Sex / Weight") { _, _ ->
+                showEditBiometricsDialog(currentProfile)
+            }
+            .setPositiveButton("Close", null)
             .show()
     }
 
@@ -2614,11 +3298,22 @@ class MainActivity : AppCompatActivity() {
         auroraBtn.setTextColor(Color.parseColor(if (mode == 3) "#FFFFFF" else "#FDE68A"))
     }
 
+    private fun toggleIqPanel() {
+        showIqPanel = !showIqPanel
+        if (::activeIqPanel.isInitialized) {
+            activeIqPanel.visibility = if (showIqPanel) View.VISIBLE else View.GONE
+        }
+        (iqBtn.background as? GradientDrawable)?.setColor(
+            Color.parseColor(if (showIqPanel) "#0284C7" else "#334155")
+        )
+    }
+
     private fun toggleSim() {
         simEnabled = !simEnabled
         if (simEnabled) {
             simElapsedSec = 0.0
             simDistM = 0.0
+            strokeIqEngine.resetSession()
             resetAwardTrackers()
             if (!engine.isRacing) {
                 engine.startSession(currentProfile.name)

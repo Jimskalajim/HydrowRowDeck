@@ -6,9 +6,11 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.jimyvon.rowdeck.model.AwardBadge
 import com.jimyvon.rowdeck.model.ProfileStats
+import com.jimyvon.rowdeck.model.RollingIndexSummary
 import com.jimyvon.rowdeck.model.WorkoutSample
 import com.jimyvon.rowdeck.model.WorkoutSession
 import java.util.Calendar
+import kotlin.math.roundToInt
 
 /**
  * Local SQLite store for completed rowing workouts, sampled pace curves,
@@ -34,7 +36,16 @@ class WorkoutDatabase(context: Context) :
                 avg_split_s REAL NOT NULL,
                 badges TEXT NOT NULL DEFAULT '',
                 avg_hr INTEGER NOT NULL DEFAULT 0,
-                max_hr INTEGER NOT NULL DEFAULT 0
+                max_hr INTEGER NOT NULL DEFAULT 0,
+                precision_score INTEGER NOT NULL DEFAULT 0,
+                power_score INTEGER NOT NULL DEFAULT 0,
+                endurance_score INTEGER NOT NULL DEFAULT 0,
+                index_score INTEGER NOT NULL DEFAULT 0,
+                best_7_watts REAL NOT NULL DEFAULT 0,
+                best_5m_watts REAL NOT NULL DEFAULT 0,
+                avg_watts INTEGER NOT NULL DEFAULT 0,
+                peak_watts INTEGER NOT NULL DEFAULT 0,
+                calories REAL NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -66,6 +77,17 @@ class WorkoutDatabase(context: Context) :
             db.execSQL("ALTER TABLE sessions ADD COLUMN avg_hr INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE sessions ADD COLUMN max_hr INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN precision_score INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN power_score INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN endurance_score INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN index_score INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN best_7_watts REAL NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN best_5m_watts REAL NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN avg_watts INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN peak_watts INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN calories REAL NOT NULL DEFAULT 0")
+        }
     }
 
     fun saveWorkout(
@@ -74,7 +96,16 @@ class WorkoutDatabase(context: Context) :
         samples: List<WorkoutSample>,
         badges: List<AwardBadge> = emptyList(),
         avgHr: Int = 0,
-        maxHr: Int = 0
+        maxHr: Int = 0,
+        precisionScore: Int = 0,
+        powerScore: Int = 0,
+        enduranceScore: Int = 0,
+        indexScore: Int = 0,
+        best7Watts: Double = 0.0,
+        best5mWatts: Double = 0.0,
+        avgWatts: Int = 0,
+        peakWatts: Int = 0,
+        calories: Double = 0.0
     ): Long {
         if (samples.isEmpty()) return -1L
         val last = samples.last()
@@ -94,6 +125,15 @@ class WorkoutDatabase(context: Context) :
                 put("badges", AwardBadge.toCsv(badges))
                 put("avg_hr", avgHr)
                 put("max_hr", maxHr)
+                put("precision_score", precisionScore.coerceIn(0, 1000))
+                put("power_score", powerScore.coerceIn(0, 1000))
+                put("endurance_score", enduranceScore.coerceIn(0, 1000))
+                put("index_score", indexScore.coerceIn(0, 1000))
+                put("best_7_watts", best7Watts.coerceAtLeast(0.0))
+                put("best_5m_watts", best5mWatts.coerceAtLeast(0.0))
+                put("avg_watts", avgWatts.coerceAtLeast(0))
+                put("peak_watts", peakWatts.coerceAtLeast(0))
+                put("calories", calories.coerceAtLeast(0.0))
             }
             val sessionId = db.insert("sessions", null, cv)
             for (s in samples) {
@@ -246,6 +286,71 @@ class WorkoutDatabase(context: Context) :
         )
     }
 
+    /**
+     * Computes the rolling 30-day Performance Index per profile:
+     *  - Precision: average of qualified sessions (>= 120s or precision_score > 0)
+     *  - Power: 30-day peak power_score (best 7-stroke burst PR; easy rows never lower it)
+     *  - Endurance: 30-day peak endurance_score (best 5-min continuous PR; easy rows never lower it)
+     */
+    fun getRolling30DayIndex(profileName: String): RollingIndexSummary {
+        val cleanProfile = profileName.trim().ifEmpty { "Default" }
+        val cutoffMs = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
+        var precSum = 0.0
+        var precCount = 0
+        var maxPower = 0
+        var maxEndurance = 0
+        var best7W = 0.0
+        var best5mW = 0.0
+        var qualifiedRows = 0
+
+        readableDatabase.rawQuery(
+            """
+            SELECT precision_score, power_score, endurance_score, best_7_watts, best_5m_watts, duration_s
+            FROM sessions
+            WHERE profile = ? AND started_at_ms >= ?
+            ORDER BY started_at_ms DESC
+            """.trimIndent(),
+            arrayOf(cleanProfile, cutoffMs.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val prec = c.getInt(0)
+                val pow = c.getInt(1)
+                val end = c.getInt(2)
+                val b7 = c.getDouble(3)
+                val b5m = c.getDouble(4)
+                val dur = c.getDouble(5)
+                if (prec > 0 && dur >= 115.0) {
+                    precSum += prec
+                    precCount++
+                }
+                if (pow > maxPower) maxPower = pow
+                if (end > maxEndurance) maxEndurance = end
+                if (b7 > best7W) best7W = b7
+                if (b5m > best5mW) best5mW = b5m
+                if (prec > 0 || pow > 0 || end > 0) qualifiedRows++
+            }
+        }
+
+        val avgPrec = if (precCount > 0) (precSum / precCount).roundToInt().coerceIn(0, 1000) else 0
+        val overall = computeCompositeIndex(avgPrec, maxPower, maxEndurance)
+        return RollingIndexSummary(
+            overallIndex = overall,
+            precision30d = avgPrec,
+            power30d = maxPower,
+            endurance30d = maxEndurance,
+            best7StrokeWatts30d = best7W,
+            best5MinWatts30d = best5mW,
+            qualifiedRows30d = qualifiedRows
+        )
+    }
+
+    private fun computeCompositeIndex(prec: Int, pow: Int, end: Int): Int {
+        val parts = listOf(prec to 0.35, pow to 0.30, end to 0.35).filter { it.first > 0 }
+        if (parts.isEmpty()) return 0
+        val weightSum = parts.sumOf { it.second }
+        return (parts.sumOf { it.first * it.second } / weightSum).roundToInt().coerceIn(0, 1000)
+    }
+
     fun getRecentSessions(profileFilter: String? = null, limit: Int = 50): List<WorkoutSession> {
         val list = mutableListOf<WorkoutSession>()
         val sql: String
@@ -362,6 +467,6 @@ class WorkoutDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "ghost_pacer.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
     }
 }
