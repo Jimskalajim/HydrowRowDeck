@@ -1,5 +1,5 @@
 <resources>
-    <style name="Theme.CatchGhostPacer" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.RowDeck" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:windowFullscreen">true</item>
         <item name="android:statusBarColor">#0A1624</item>
         <item name="android:navigationBarColor">#0A1624</item>

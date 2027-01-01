@@ -12,7 +12,7 @@ All **6 rowing games**, **interval workouts & circuits**, **Stroke IQ**, **BLE H
 
 1. Open any browser on your rooted Android 10 console and go to:
    **[Latest RowDeck Release](https://github.com/Jimskalajim/RowDeck/releases/latest)**
-2. Tap **`RowDeck-v0.5.0.apk`** to download and install it.
+2. Tap the latest **`RowDeck-v*.apk`** to download and install it.
 3. Launch **RowDeck**, tap **GRANT** when Magisk prompts for Superuser access, and tap **`⚡ RUN 1-TAP CONSOLE SETUP`**:
    - Automatically grants Ghost HUD overlay & BLE Heart Rate permissions
    - Installs the standalone `/data/adb/service.d/99-rowdeck-serial.sh` boot script (`921600 8N1 raw`)

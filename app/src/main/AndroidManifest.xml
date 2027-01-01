@@ -19,7 +19,7 @@
         android:hardwareAccelerated="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.CatchGhostPacer">
+        android:theme="@style/Theme.RowDeck">
 
         <activity
             android:name=".MainActivity"

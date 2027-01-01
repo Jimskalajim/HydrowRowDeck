@@ -1527,8 +1527,7 @@ class MainActivity : AppCompatActivity() {
             AppCandidate("NewPipe", "org.schabi.newpipe", "📹", "#DC2626", "Full-screen + Ghost HUD"),
             AppCandidate("Plex", "com.plexapp.android", "🎞️", "#F59E0B", "Full-screen + Ghost HUD"),
             AppCandidate("Brave", "com.brave.browser", "🦁", "#F97316", "Browser + Ghost HUD"),
-            AppCandidate("Aurora Store", "com.aurora.store", "🛍️", "#38BDF8", "Install Netflix, Prime, Disney+ & more"),
-            AppCandidate("Catch", "app.catchrower.catch", "🚣", "#10B981", "Launch Catch Rower app")
+            AppCandidate("Aurora Store", "com.aurora.store", "🛍️", "#38BDF8", "Install Netflix, Prime, Disney+ & more")
         )
         val addedLabels = mutableSetOf<String>()
         val appCards = mutableListOf<HomeCardItem>()
@@ -3628,14 +3627,6 @@ class MainActivity : AppCompatActivity() {
             ?: packageManager.getLeanbackLaunchIntentForPackage(pkg)
         if (intent == null) {
             Toast.makeText(this, "$label is not installed", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (pkg == "app.catchrower.catch") {
-            ghostOverlayActive = false
-            MediaGhostOverlayService.hide(this)
-            serial.stop()
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
             return
         }
 
