@@ -185,6 +185,14 @@ class LauncherPrefs(context: Context) {
         drumPrefs.edit().putInt("river_drum_audio_sync_ms", ms).apply()
     }
 
+    // --- First-Time Console Setup Wizard ---
+
+    fun isSetupWizardDismissed(): Boolean = prefs.getBoolean(KEY_SETUP_WIZARD_DISMISSED, false)
+
+    fun setSetupWizardDismissed(dismissed: Boolean) {
+        prefs.edit().putBoolean(KEY_SETUP_WIZARD_DISMISSED, dismissed).apply()
+    }
+
     // --- Per-User MRU Card Ordering per Row ---
 
     fun recordCardUsed(profileName: String, rowKey: String, cardId: String) {
@@ -238,6 +246,7 @@ class LauncherPrefs(context: Context) {
         private const val KEY_CAL_FINISH_M = "cal_finish_m"
         private const val KEY_CAL_ENGAGED_SPAN_M = "cal_engaged_span_m"
         private const val KEY_CAL_SLIP_CM = "cal_slip_cm"
+        private const val KEY_SETUP_WIZARD_DISMISSED = "setup_wizard_dismissed"
 
         const val ROW_WORKOUTS = "workouts"
         const val ROW_VIDEO_WORKOUTS = "video_workouts"

@@ -1,33 +1,53 @@
 # RowDeck — Native Android Rowing Performance Console
 
-An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built for rooted Android 10 serial-bus magnetic rowing consoles (`foenix_h`, Android 10 / 1.9 GB RAM). RowDeck talks directly to the electromagnetic brake controller over `/dev/ttyS1`—no Jetpack Compose overhead, no AccessibilityService scraping, and no virtual display lag.
+An ultra-lean, native Android (Kotlin Views) rowing dashboard, game suite, and launcher built for **rooted Android 10 electromagnetic rowing consoles** (`foenix_h`, 22" 1080p touchscreen, 1.9 GB RAM). RowDeck talks directly to the electromagnetic brake controller over `/dev/ttyS1`—no Jetpack Compose overhead, no AccessibilityService scraping, and no virtual display lag.
+
+> **Supported Hardware:** Designed specifically for **rooted** 22" Android 10 (`foenix_h`) serial-bus electromagnetic rowing consoles running **Magisk**. Stock/unrooted consoles cannot install third-party launchers or write to `/dev/ttyS1`.
+
+## Quick Install (Freshly Rooted Console — No Coding Required)
+
+All **6 rowing games**, **interval workouts & circuits**, **Stroke IQ**, **BLE Heart Rate**, **Calibration Tuner**, **5 scenic wallpapers**, and **Ghost HUD** are built right into a single `RowDeck.apk`.
+
+### Option A: Install Directly on the Console (No PC, No Cable, No ADB!)
+
+1. Open any browser on your rooted Android 10 console and go to:
+   **[Latest RowDeck Release](https://github.com/Jimskalajim/RowDeck/releases/latest)**
+2. Tap **`RowDeck-v0.5.0.apk`** to download and install it.
+3. Launch **RowDeck**, tap **GRANT** when Magisk prompts for Superuser access, and tap **`⚡ RUN 1-TAP CONSOLE SETUP`**:
+   - Automatically grants Ghost HUD overlay & BLE Heart Rate permissions
+   - Installs the standalone `/data/adb/service.d/99-rowdeck-serial.sh` boot script (`921600 8N1 raw`)
+   - Sets RowDeck as your default Home launcher (reversible anytime in 1 tap)
+4. *(Optional, right inside the same screen)* Tap **`▶️ Install SmartTube`** for ad-free Video Workouts & Scenic Rows, and **`🛍️ Install Aurora Store`** to install Netflix, Prime Video, Disney+, Paramount+, Plex, or Brave directly from the touchscreen.
+5. Future updates take 1 tap via **Rower & Settings → `⬇️ Check for Updates`** (preserves all profiles, workouts, and calibration).
+
+### Option B: 1-Click Installer from Mac, Linux, or Windows (USB or Wireless ADB)
+
+Connect your console over USB or Wireless ADB (`adb connect <CONSOLE_IP>:5555`) and run:
+
+- **macOS / Linux:**
+  ```bash
+  ./extras/setup-fresh-rower.sh
+  ```
+- **Windows:**
+  ```bat
+  extras\setup-fresh-rower.bat
+  ```
+
+Both scripts automatically download the latest signed release APK from GitHub Releases (or use a local APK if provided), install RowDeck preserving existing user data, grant permissions, install the `/dev/ttyS1` boot script, and launch RowDeck.
 
 ## Features
 
-- **Direct Serial Telemetry (`di2`/`ds2` & Legacy `Di`/`Ds`) & Verified Drag Control (`50–300`):** Auto-probes `/dev/ttyS1`, `/dev/ttyMT1`, and fallback ports at `921600 8N1 raw` (falling back to Magisk `su` only when SELinux blocks direct access). Verifies `Cl <drag>` writes with `Ql` → `rl <N>` echo, supports older integer `Di`/`Ds` firmware via a flywheel deceleration model, rejects corrupt/spike frames, survives mid-row distance resets, holds peak drive watts through recovery, and includes **Raw Serial Record & 1x Replay** for off-rower testing.
-- **🎓 Stroke Coach (Form Lab):** Full-screen interactive rowing technique studio featuring a giant live **Force Curve** overlaid on a shaded green ideal haystack corridor, trailing 3-stroke ghost curves, `CATCH / LEGS / CORE / ARMS` phase bands, an animated **`1:2` Rhythm Glide Pacer** synced to live handle motion, 5 guided drills (*Free Coach*, *Catch Connect*, *Haystack*, *1:2 Rhythm*, *Legs-First*), clean-stroke streak counter, toggleable big on-screen coaching tips, and gentle mutable harmonic chimes.
-- **📊 Stroke IQ (0–1,000 Performance Index) & Pro Heart Rate Analytics:** Real-time and rolling 30-day **Precision**, **Power** (best 7 consecutive strokes), and **Endurance** (best continuous 5-minute output) scores normalized by optional per-profile **Age, Sex, and Weight**, rendered in a 3-arc radial ring with post-row **Coaching Insights**. When a BLE heart rate monitor is paired, unlocks age-calibrated `Z1–Z5` zones, stacked time-in-zone bar, **Watts/Beat (`W/bpm`)** efficiency, **Cardiac Drift %**, **TRIMP Load**, **BLE RR-interval HRV (RMSSD)**, and **Keytel HR-adjusted calories**—visible both in the right-hand **Active Row IQ Drawer** and directly underneath Yesterday & Average in the floating **Ghost HUD**.
-- **🌅 Aurora Chase & Rowing Games:** Atmospheric twilight side-scroller with evolving craft, handle-synced oars/hull elevation, dynamic drag, HIIT boss escalation, and synthesized adaptive audio—alongside **3D Rocket Fighter Chase**, **Vertical Rocket Race**, **Scenic Water Pace**, and **🎓 Stroke Coach**.
-- **Choose Goal → Choose Background (+ Start on First Pull):** Pair any distance, time, `Just Row`, or non-video interval circuit with either a rowing game or any installed streaming app; streaming launches show `⚡ PULL TO START` on the floating Ghost HUD and automatically start the clock on your first handle pull.
-- **Interactive Drag Controller:** Tap the **`DRAG (TAP)`** card for a `50–300` resistance slider, `-10 / -5 / +5 / +10` fine-tune buttons, and one-tap presets (`70 Light`, `104 Water`, `150 Firm`, `220 Heavy`, `300 Max`).
-- **Circuit & Interval Trainer with Auto-Drag + Light / Med / Heavy Scaling:**
-  - **HIIT Sprints (12 min)** — 6× (45s Sprint / 60s Recover)
-  - **Pyramid Power (14 min)** — 1-2-3-2-1 min ladder
-  - **Tabata Blast (8 min)** — 8× (20s All-Out / 10s Float)
-  - **Steady Build (15 min)** — Base → Tempo → Final Push
-  - **Techno HIIT 45/15 (20 min)** — 20× (45s Drop / 15s Breathe), synced 1:1 with 20-minute 45/15 EDM/Techno timer mixes
-  - **🎬 RowBeats 20/40 (Video, 33 min)** — 1-tap ad-free SmartTube launch skipping straight to warmup (`2:01`) with 27× (20s Blast / 40s Cruise) + auto-drag and a **`⏱ SYNC NOW`** button on the floating Ghost HUD
-  - **🎬 RowBeats Onslaught (Video, 23 min)** — 1-tap ad-free SmartTube launch skipping to warmup (`1:52`) + 15× (40s Push / 20s Glide) + auto-drag
-  - **🎬 Tech House 60/20 (Video, 20 min)** — 1-tap ad-free SmartTube launch (`0:00`) + 15× (60s Drive / 20s Float) + auto-drag
-  - Automatically shifts electromagnetic drag on every phase transition and restores your base drag when the workout ends.
-- **Scenic 1-Tap Just Row (`Maligne Lake`, 60 min):** Choosing **Just Row** under `GOAL` automatically starts your session and launches a 60-minute, no-talking 4K scenic row across Maligne Lake in SmartTube (skipping straight to the water at `0:10`) with your floating Ghost HUD and live heart rate overlaid.
-- **Projectivy-Style Personal Launcher & Wake-Up Profile Picker:** Wakes into a translucent dark-glass **Who's Rowing?** profile picker after configurable idle time (default 20 min) and opens each rower's personal start page with 5 horizontally scrollable, per-user most-recently-used card rows (**Workouts & Circuits**, **Video Workouts (SmartTube)**, **Rowing Games**, **Streaming Apps (+ Ghost HUD)**, and **Rower & Settings**), plus optional per-user **Pull-to-Start**.
-- **Static Scenic Water Photographs:** 5 bundled 1080p water photographs (*Alpine Lake Sunrise*, *Turquoise Lagoon*, *Golden Hour River*, *Ocean Sunset Horizon*, *Misty Forest Lake*) plus custom photo import from device storage, saved per profile.
-- **3D Rocket Fighter Chase, Vertical Rocket & Scenic Water Views:** 3D sky-island starship chase with wattage-reactive plasma exhaust, pursuing interceptor squadron, and power-up pickups, alongside Vertical Ghost Rocket and Scenic Water pace modes—plus mid-row award banners and post-row Mission Complete medal summaries.
-- **Bluetooth LE Heart Rate Monitor (`0x180D`) & Apple Watch Support:** Tap **`Heart Rate (BLE)`** to scan and pair any standard BLE heart rate monitor—including **Apple Watch** (via free BLE bridge apps like **HeartCast** or **Echo**), chest straps (Polar, Wahoo, Coospo), armbands, and Garmin Broadcast. Shows live BPM + color-coded HR zones (`Z1`–`Z5`) on both the main dashboard and the floating Ghost HUD, remembers your device for auto-reconnect, and logs Avg/Max HR to workout summaries and history.
-- **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Launch Netflix, Prime Video, Disney+, Paramount+, Brave, Plex, or SmartTube full-screen (displaying each installed app's real launcher icon at runtime via Android `PackageManager`) with a floating smoked-glass Ghost Rocket HUD, opacity cycler, live HR + interval readout, and a one-tap **`✕ CLOSE & HOME`** button.
-- **Family Profiles & Opt-In Family Board:** Instant profile switching with per-person ghosts, streaks, PRs, Trophy Shelf, and an opt-in 7-day Family Board.
-- **Home Launcher, Wireless ADB & 2-Stage Screensaver:** Registered as `CATEGORY_HOME` (`singleTask`) with sticky immersive fullscreen (auto-hiding nav bar) and a built-in **📡 Wireless ADB** toggle (`port 5555`, persistent across reboots). After 10 minutes idle, dims into a drifting ambient clock over your water photo; after 5 more minutes (15 min total), powers off the display (`KEYCODE_SLEEP`) and wakes straight into the **Who's Rowing?** profile picker.
+- **Direct Serial Telemetry (`di2`/`ds2` & Legacy `Di`/`Ds`) & Verified Drag Control (`50–300`):** Auto-probes `/dev/ttyS1`, `/dev/ttyMT1`, and fallback ports at `921600 8N1 raw` (falling back to Magisk `su` only when SELinux blocks direct access). Verifies `Cl <drag>` writes with `Ql` → `rl <N>` echo, supports older integer `Di`/`Ds` firmware via a flywheel deceleration model, rejects corrupt/spike frames, survives mid-row distance resets, derives split-consistent watts/calories, and includes **Raw Serial Record & 1x Replay**.
+- **🥁 River Drum (Cadence Rhythm Journey):** Native-inspired cedar & rawhide drum rhythm game with 4 scenic stages (*Stillwater Dawn*, *Redrock Canyon*, *Moonlit Rapids*, and *Thunder Falls* with optional Advanced Dynamic Drag), **5 / 15 / 30 min or Open-Ended** sessions, an interactive 3-step live-pull tutorial, twin merging pace/player curved bars, 1-minute whole-number Auto-Sync, clean single-beat procedural rawhide drum audio, and **automatic Bluetooth Earbuds audio-latency sync (`🎧 BT 220ms`)**.
+- **🎛️ Rower Calibration & Live Curve Tuner:** Dedicated widescreen live oscilloscope under **Rower & Settings** that strips out the ~20 cm `0 N` one-way clutch freewheel dead-zone at the catch so your real leg-drive force curve, **Catch Slip (`cm`)**, **Engaged Length (`m`)**, and **Catch RFD** read accurately. Includes a guided **5-stroke full-range calibration**, tunable **Clutch Threshold (`5–40 N`)** and **Ideal Peak Target (`28–50%`)**, an **Engaged vs. Calibrated Full Slide** scale toggle, and a **🥁 Test Drum + Visual Flash** Bluetooth earbuds sync tuner.
+- **🎓 Stroke Coach (Form Lab):** Full-screen interactive rowing technique studio featuring a giant live **Force Curve** overlaid on an ideal haystack corridor, trailing 3-stroke ghost curves, `CATCH / LEGS / CORE / ARMS` phase bands, an animated **`1:2` Rhythm Glide Pacer**, 5 guided drills, clean-stroke streak counter, and toggleable coaching tips.
+- **📊 Stroke IQ (0–1,000 Performance Index) & Pro Heart Rate Analytics:** Real-time and rolling 30-day **Precision**, **Power** (best 7 consecutive strokes), and **Endurance** (best continuous 5-minute output) normalized by optional per-profile **Age, Sex, and Weight**, rendered in a widescreen 2-column Mission Complete summary with post-row **Coaching Insights**. With a paired BLE heart rate monitor, unlocks age-calibrated `Z1–Z5` zones, session-average **Watts/Beat (`W/bpm`)**, **Cardiac Drift %**, **TRIMP Load**, **BLE RR-interval HRV (RMSSD)**, and **Keytel HR-adjusted calories**.
+- **🌅 Aurora Chase & Classic Rowing Games:** Atmospheric twilight side-scroller with evolving craft, handle-synced oars, dynamic drag, and adaptive audio—alongside **3D Rocket Fighter Chase**, **Vertical Rocket Race**, **Scenic Water Pace**, **🎓 Stroke Coach**, and **🥁 River Drum**.
+- **Choose Goal → Choose Background (+ Start on First Pull):** Pair any distance, time, `Just Row`, or interval circuit with either a rowing game or any installed streaming app; streaming launches show `⚡ PULL TO START` on the floating Ghost HUD and automatically start the clock on your first handle pull.
+- **Interactive Drag Controller & Auto-Drag Interval Circuits:** Tap **`DRAG (TAP)`** for `50–300` resistance control, or run auto-drag circuits (*HIIT Sprints*, *Pyramid Power*, *Tabata Blast*, *Steady Build*, *Techno HIIT 45/15*) plus ad-free SmartTube **Video Workouts** (*RowBeats 20/40*, *RowBeats Onslaught*, *Tech House 60/20*, and 4K *Maligne Lake Just Row*).
+- **Bluetooth LE Heart Rate Monitor (`0x180D`) & Apple Watch Support:** Scan and pair standard BLE chest straps, armbands, Garmin Broadcast, or Apple Watch (via HeartCast/Echo) with auto-reconnect.
+- **Full-Screen Streaming + Translucent Ghost HUD Overlay:** Automatically surfaces installed streaming apps (Netflix, Prime Video, Disney+, Paramount+, SmartTube, YouTube, Plex, Brave, Aurora Store) with real app icons, a translucent Ghost HUD overlay, and a 1-tap **`✕ CLOSE & HOME`** button.
+- **Family Profiles, 5 Scenic Wallpapers, Wireless ADB & 2-Stage Hardware-Backlight Sleep:** Wakes into a translucent **Who's Rowing?** profile picker over 5 bundled 1080p water photographs (or custom photos), includes a built-in **📡 Wireless ADB** toggle (`port 5555`), dims to a drifting ambient clock at 5 min idle, and cuts hardware LCD backlight brightness to `0` at 15 min idle with instant tap-or-handle-pull wake.
 
 ## Verified Serial Protocol (`/dev/ttyS1`)
 
@@ -38,27 +58,24 @@ An ultra-lean, native Android (Kotlin Views) rowing dashboard and launcher built
   - `ds2 <catchPosM> <finishPosM> <strokeDistM> <strokeAvgWatts> <startIdx> <endIdx> <strokeCount>` (per-stroke summary)
   - `dd <dragFactor> <val2> <val3>` (measured flywheel deceleration drag on coast-down)
   - `rl <drag>` (confirmation echo after `Cl <drag>`)
-- **Tablet → Rower (TX, credit `RubikCubbed` on `r/Hackrow`):**
+- **Tablet → Rower (TX):**
   - `Cl <drag>\n\r` → `rl <drag>` (set electromagnetic drag, e.g. `Cl 104` for standard water feel)
   - `Cv\n\r` → firmware/hardware version
   - `Ch\n\r` → board health / temperatures / bus voltage
   - `Cs\n\r` / `Cm 0\n\r` → start / stop continuous telemetry
 
-## Build & Out-of-the-Box Install (Freshly Rooted Rower)
+## Building from Source
 
-RowDeck automatically initializes `/dev/ttyS1` (`chmod 666`, `921600 8N1 raw`) and starts telemetry (`Cs`) via Magisk `su` on launch, so it works out of the box with no third-party companion apps required.
+```bash
+./gradlew assembleDebug    # Debug build
+./gradlew assembleRelease  # Release build (uses local.properties keystore if configured, else debug key)
+```
 
-1. Build the debug APK (`./gradlew assembleDebug` or in Android Studio).
-2. Run the included one-command setup script over ADB to install RowDeck, grant Ghost HUD overlay & BLE Heart Rate permissions, enable Bluetooth, set RowDeck as the default Home launcher, configure 5-minute idle sleep, and install a standalone `/data/adb/service.d/99-rowdeck-serial.sh` boot script:
-   ```bash
-   ./extras/setup-fresh-rower.sh
-   ```
-   *(Pass an ADB serial as the first argument if multiple devices are connected, e.g. `./extras/setup-fresh-rower.sh <SERIAL>`.)*
-3. *(Optional)* Generate the custom 1920×1080 **RowDeck** Android boot animation on macOS using `extras/bootanimation/build_rowdeck_bootanim.swift` and install it systemlessly via a Magisk module at `/data/adb/modules/rowdeck-bootanim/system/media/bootanimation.zip`.
+*(Optional)* Generate the custom 1920×1080 **RowDeck** Android boot animation on macOS using `extras/bootanimation/build_rowdeck_bootanim.swift` and install it systemlessly via a Magisk module at `/data/adb/modules/rowdeck-bootanim/system/media/bootanimation.zip`.
 
 ## Notes
 
-- Requires a rooted Android 10 console with Magisk (`su`) for serial writes (if SELinux blocks direct app writes to `/dev/ttyS1`) and force-stopping streaming apps on return.
+- Requires a rooted Android 10 console with Magisk (`su`) for serial writes (if SELinux blocks direct app writes to `/dev/ttyS1`), in-app updates, hardware backlight sleep, and force-stopping streaming apps on return.
 - **Disclaimer:** RowDeck is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by any rowing machine manufacturer. Modifying hardware and sending raw serial commands is at your own risk; RowDeck clamps all drag writes to the `50–300` range.
 
 ## Photography Credits

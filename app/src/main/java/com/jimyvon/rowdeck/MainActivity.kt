@@ -58,6 +58,7 @@ import com.jimyvon.rowdeck.model.formatClock
 import com.jimyvon.rowdeck.model.formatSplit
 import com.jimyvon.rowdeck.overlay.MediaGhostOverlayService
 import com.jimyvon.rowdeck.serial.RowerSerialClient
+import com.jimyvon.rowdeck.system.ConsoleSetupManager
 import com.jimyvon.rowdeck.telemetry.LiveTelemetryBus
 import com.jimyvon.rowdeck.ui.AuroraChaseView
 import com.jimyvon.rowdeck.ui.ForceCurveMiniView
@@ -185,6 +186,7 @@ class MainActivity : AppCompatActivity() {
     private var isInForeground = false
     private var ghostOverlayActive = false
     private var calibrationTunerOpen = false
+    private var setupPromptChecked = false
     private var armedForFirstPull = false
     private var pendingSummary: WorkoutSummary? = null
     private var showIqPanel = true
@@ -892,6 +894,7 @@ class MainActivity : AppCompatActivity() {
                 activeRowRoot.visibility = View.GONE
                 refreshHomeDashboard()
                 if (isInForeground) wallpaperView.resumeWallpaper()
+                maybeOfferFirstRunConsoleSetup()
             }
             ScreenMode.ACTIVE_ROW -> {
                 launcherPrefs.markActiveNow()
@@ -1524,6 +1527,7 @@ class MainActivity : AppCompatActivity() {
             AppCandidate("NewPipe", "org.schabi.newpipe", "📹", "#DC2626", "Full-screen + Ghost HUD"),
             AppCandidate("Plex", "com.plexapp.android", "🎞️", "#F59E0B", "Full-screen + Ghost HUD"),
             AppCandidate("Brave", "com.brave.browser", "🦁", "#F97316", "Browser + Ghost HUD"),
+            AppCandidate("Aurora Store", "com.aurora.store", "🛍️", "#38BDF8", "Install Netflix, Prime, Disney+ & more"),
             AppCandidate("Catch", "app.catchrower.catch", "🚣", "#10B981", "Launch Catch Rower app")
         )
         val addedLabels = mutableSetOf<String>()
@@ -1597,6 +1601,34 @@ class MainActivity : AppCompatActivity() {
             ) {
                 recordSettingsCard("set_calibration")
                 showCalibrationTunerDialog()
+            },
+            HomeCardItem(
+                id = "set_console_setup",
+                icon = "🛠️",
+                title = "Console Setup & Apps",
+                subtitle = run {
+                    val st = ConsoleSetupManager.isSmartTubeInstalled(this)
+                    val au = ConsoleSetupManager.isAuroraStoreInstalled(this)
+                    when {
+                        st && au -> "Permissions, SmartTube ✓ & Aurora ✓"
+                        st -> "Permissions, SmartTube ✓ & Aurora Store"
+                        else -> "1-tap permissions, SmartTube & Aurora"
+                    }
+                },
+                accentHex = "#10B981"
+            ) {
+                recordSettingsCard("set_console_setup")
+                showConsoleSetupDialog(isFirstRun = false)
+            },
+            HomeCardItem(
+                id = "set_updates",
+                icon = "⬇️",
+                title = "Check for Updates",
+                subtitle = "Installed v${getInstalledVersionName()} • GitHub Releases",
+                accentHex = "#0EA5E9"
+            ) {
+                recordSettingsCard("set_updates")
+                showRowDeckUpdaterDialog()
             },
             HomeCardItem(
                 id = "set_wallpaper",
@@ -1880,6 +1912,480 @@ class MainActivity : AppCompatActivity() {
             .setView(ScrollView(this).apply { addView(container) })
             .setPositiveButton("Close", null)
             .show()
+    }
+
+    private fun getInstalledVersionName(): String {
+        return try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.5.0"
+        } catch (_: Throwable) {
+            "0.5.0"
+        }
+    }
+
+    private fun maybeOfferFirstRunConsoleSetup() {
+        if (setupPromptChecked || launcherPrefs.isSetupWizardDismissed()) return
+        setupPromptChecked = true
+        // Only auto-open on a fresh console missing overlay permission
+        if (!ConsoleSetupManager.isOverlayGranted(this)) {
+            handler.postDelayed({
+                if (isInForeground && screenMode == ScreenMode.HOME && !calibrationTunerOpen) {
+                    showConsoleSetupDialog(isFirstRun = true)
+                }
+            }, 600L)
+        }
+    }
+
+    private fun showConsoleSetupDialog(isFirstRun: Boolean) {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0B192C"))
+                cornerRadius = 22f
+                setStroke(2, Color.parseColor("#1E3A5F"))
+            }
+            clipToOutline = true
+            setPadding(28, 20, 28, 18)
+        }
+
+        val header = TextView(this).apply {
+            text = if (isFirstRun) "🛠️  WELCOME TO ROWDECK — 1-TAP CONSOLE SETUP" else "🛠️  CONSOLE SETUP & COMPANION APPS"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            gravity = Gravity.CENTER
+        }
+        root.addView(header)
+
+        val subtitle = TextView(this).apply {
+            text = "Grant Magisk Superuser access once, then configure permissions, /dev/ttyS1 boot persistence, and optional media apps right from the screen."
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, 6, 0, 14)
+        }
+        root.addView(subtitle)
+
+        val statusBanner = TextView(this).apply {
+            text = "Checking console status..."
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE047"))
+            gravity = Gravity.CENTER
+            setPadding(14, 10, 14, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#13233B"))
+                cornerRadius = 12f
+                setStroke(1, Color.parseColor("#1E3A5F"))
+            }
+        }
+        root.addView(statusBanner, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 14 })
+
+        val cols = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+
+        // Left column: Core Console Setup & Home Launcher
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 14, 16, 14)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F1E36"))
+                cornerRadius = 14f
+                setStroke(1, Color.parseColor("#1E3A5F"))
+            }
+        }
+        leftCol.addView(TextView(this).apply {
+            text = "STEP 1: ROOTED CONSOLE PERMISSIONS & SERIAL"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#4ADE80"))
+            setPadding(0, 0, 0, 8)
+        })
+        val coreChecklist = TextView(this).apply {
+            text = "• Checking Magisk Root...\n• Checking Ghost HUD Overlay...\n• Checking BLE Heart Rate permission...\n• Checking /dev/ttyS1 boot script..."
+            textSize = 13f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(0, 0, 0, 12)
+        }
+        leftCol.addView(coreChecklist)
+
+        val runSetupBtn = pill("⚡  RUN 1-TAP CONSOLE SETUP", Color.parseColor("#059669"), Color.WHITE) {}
+        runSetupBtn.textSize = 14.5f
+        runSetupBtn.gravity = Gravity.CENTER
+        runSetupBtn.setPadding(18, 13, 18, 13)
+        leftCol.addView(runSetupBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 10 })
+
+        val homeToggleBtn = pill("🏠  SET ROWDECK AS DEFAULT HOME", Color.parseColor("#1E3A5F"), Color.WHITE) {}
+        homeToggleBtn.textSize = 13.5f
+        homeToggleBtn.gravity = Gravity.CENTER
+        homeToggleBtn.setPadding(18, 11, 18, 11)
+        leftCol.addView(homeToggleBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        // Right column: Optional Open-Source Media Companion Apps
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 14, 16, 14)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F1E36"))
+                cornerRadius = 14f
+                setStroke(1, Color.parseColor("#1E3A5F"))
+            }
+        }
+        rightCol.addView(TextView(this).apply {
+            text = "STEP 2: OPTIONAL MEDIA APPS (1-TAP OFFICIAL RELEASES)"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(0, 0, 0, 8)
+        })
+        rightCol.addView(TextView(this).apply {
+            text = "All RowDeck games, circuits, Stroke IQ & calibration work immediately. Add these free open-source apps for Video Workouts & streaming:"
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, 0, 0, 12)
+        })
+
+        val smartTubeBtn = pill("▶️  INSTALL SMARTTUBE (VIDEO WORKOUTS)", Color.parseColor("#B91C1C"), Color.WHITE) {}
+        smartTubeBtn.textSize = 13.5f
+        smartTubeBtn.gravity = Gravity.CENTER
+        smartTubeBtn.setPadding(16, 12, 16, 12)
+        rightCol.addView(smartTubeBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 10 })
+
+        val auroraStoreBtn = pill("🛍️  INSTALL AURORA STORE (NETFLIX / PRIME / DISNEY+)", Color.parseColor("#0284C7"), Color.WHITE) {}
+        auroraStoreBtn.textSize = 13.5f
+        auroraStoreBtn.gravity = Gravity.CENTER
+        auroraStoreBtn.setPadding(16, 12, 16, 12)
+        rightCol.addView(auroraStoreBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 10 })
+
+        val companionNote = TextView(this).apply {
+            text = "Installed streaming apps appear automatically on RowDeck's Streaming Apps (+ Ghost HUD) row."
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        rightCol.addView(companionNote)
+
+        cols.addView(leftCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 14 })
+        cols.addView(rightCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(cols, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 14 })
+
+        var setupDialog: AlertDialog? = null
+        var busy = false
+        var latestStatus: ConsoleSetupManager.SetupStatus? = null
+
+        fun setBanner(msg: String, colorHex: String = "#FDE047") {
+            statusBanner.text = msg
+            statusBanner.setTextColor(Color.parseColor(colorHex))
+        }
+
+        fun refreshStatus() {
+            ConsoleSetupManager.inspectStatusAsync(this) { st ->
+                runOnUiThread {
+                    latestStatus = st
+                    val mark = { ok: Boolean -> if (ok) "✅" else "⬜" }
+                    coreChecklist.text =
+                        "${mark(st.hasRoot)} Magisk Root (su)\n" +
+                            "${mark(st.overlayGranted)} Ghost HUD Overlay Permission\n" +
+                            "${mark(st.locationGranted)} BLE Heart Rate Permission\n" +
+                            "${mark(st.serialBootScriptInstalled)} /dev/ttyS1 Boot Script\n" +
+                            "${mark(st.isDefaultHome)} RowDeck Default Home Launcher"
+
+                    homeToggleBtn.text = if (st.isDefaultHome) {
+                        "🏠  DEFAULT HOME: ROWDECK ✓  (TAP TO CLEAR)"
+                    } else {
+                        "🏠  SET ROWDECK AS DEFAULT HOME LAUNCHER"
+                    }
+                    (homeToggleBtn.background as? GradientDrawable)?.setColor(
+                        Color.parseColor(if (st.isDefaultHome) "#0F766E" else "#1E3A5F")
+                    )
+
+                    smartTubeBtn.text = if (st.smartTubeInstalled) {
+                        "▶️  SMARTTUBE INSTALLED ✓  (TAP TO UPDATE)"
+                    } else {
+                        "▶️  INSTALL SMARTTUBE (AD-FREE VIDEO WORKOUTS)"
+                    }
+                    auroraStoreBtn.text = if (st.auroraStoreInstalled) {
+                        "🛍️  AURORA STORE INSTALLED ✓  (TAP TO UPDATE)"
+                    } else {
+                        "🛍️  INSTALL AURORA STORE (NETFLIX / PRIME / DISNEY+)"
+                    }
+
+                    if (!busy) {
+                        if (st.coreReady) {
+                            setBanner("✅ Core console setup is complete! You can install companion apps or close anytime.", "#4ADE80")
+                        } else if (!st.hasRoot) {
+                            setBanner("⚠️ Tap 'RUN 1-TAP CONSOLE SETUP' and approve the Magisk Superuser prompt.", "#FACC15")
+                        } else {
+                            setBanner("Root detected! Tap 'RUN 1-TAP CONSOLE SETUP' to finish permissions & serial setup.", "#38BDF8")
+                        }
+                    }
+                }
+            }
+        }
+
+        runSetupBtn.setOnClickListener {
+            if (busy) return@setOnClickListener
+            busy = true
+            setBanner("Running 1-tap console setup...", "#38BDF8")
+            ConsoleSetupManager.runOneTapConsoleSetup(
+                setAsHomeLauncher = true,
+                onProgress = { msg -> runOnUiThread { setBanner(msg, "#38BDF8") } },
+                onDone = { ok, msg ->
+                    runOnUiThread {
+                        busy = false
+                        setBanner(if (ok) "✅ $msg" else "⚠️ $msg", if (ok) "#4ADE80" else "#FB7185")
+                        if (ok) launcherPrefs.setSetupWizardDismissed(true)
+                        refreshStatus()
+                        if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+                    }
+                }
+            )
+        }
+
+        homeToggleBtn.setOnClickListener {
+            if (busy) return@setOnClickListener
+            val currentlyHome = latestStatus?.isDefaultHome == true
+            busy = true
+            setBanner(if (currentlyHome) "Clearing default Home launcher..." else "Setting RowDeck as default Home...", "#38BDF8")
+            ConsoleSetupManager.setHomeLauncherAsync(!currentlyHome) { ok, msg ->
+                runOnUiThread {
+                    busy = false
+                    setBanner(if (ok) "✅ $msg" else "⚠️ $msg", if (ok) "#4ADE80" else "#FB7185")
+                    refreshStatus()
+                }
+            }
+        }
+
+        smartTubeBtn.setOnClickListener {
+            if (busy) return@setOnClickListener
+            busy = true
+            setBanner("Starting SmartTube download...", "#38BDF8")
+            ConsoleSetupManager.installSmartTubeAsync(
+                context = this,
+                onProgress = { msg -> runOnUiThread { setBanner(msg, "#38BDF8") } },
+                onDone = { ok, msg ->
+                    runOnUiThread {
+                        busy = false
+                        setBanner(if (ok) "✅ $msg" else "⚠️ $msg", if (ok) "#4ADE80" else "#FB7185")
+                        refreshStatus()
+                        if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+                    }
+                }
+            )
+        }
+
+        auroraStoreBtn.setOnClickListener {
+            if (busy) return@setOnClickListener
+            busy = true
+            setBanner("Starting Aurora Store download...", "#38BDF8")
+            ConsoleSetupManager.installAuroraStoreAsync(
+                context = this,
+                onProgress = { msg -> runOnUiThread { setBanner(msg, "#38BDF8") } },
+                onDone = { ok, msg ->
+                    runOnUiThread {
+                        busy = false
+                        setBanner(if (ok) "✅ $msg" else "⚠️ $msg", if (ok) "#4ADE80" else "#FB7185")
+                        refreshStatus()
+                        if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+                    }
+                }
+            )
+        }
+
+        val closeBtn = pill("✓  DONE", Color.parseColor("#334155"), Color.WHITE) {
+            launcherPrefs.setSetupWizardDismissed(true)
+            setupDialog?.dismiss()
+        }
+        closeBtn.textSize = 15f
+        closeBtn.gravity = Gravity.CENTER
+        closeBtn.setPadding(36, 12, 36, 12)
+        root.addView(closeBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.END })
+
+        setupDialog = AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        setupDialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+        }
+        setupDialog.setOnDismissListener { enableImmersiveFullscreen() }
+        setupDialog.show()
+        val dm = resources.displayMetrics
+        val targetWidth = (dm.widthPixels * 0.86f).toInt().coerceAtMost(1660)
+        setupDialog.window?.apply {
+            setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
+        refreshStatus()
+    }
+
+    private fun showRowDeckUpdaterDialog() {
+        val currentVer = getInstalledVersionName()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0B192C"))
+                cornerRadius = 22f
+                setStroke(2, Color.parseColor("#1E3A5F"))
+            }
+            clipToOutline = true
+            setPadding(28, 22, 28, 18)
+        }
+
+        root.addView(TextView(this).apply {
+            text = "⬇️  ROWDECK UPDATES (GITHUB RELEASES)"
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            gravity = Gravity.CENTER
+        })
+
+        val statusTv = TextView(this).apply {
+            text = "Installed: v$currentVer\nChecking github.com/Jimskalajim/RowDeck/releases..."
+            textSize = 14f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 12)
+        }
+        root.addView(statusTv)
+
+        val notesTv = TextView(this).apply {
+            text = ""
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(16, 12, 16, 12)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F1E36"))
+                cornerRadius = 12f
+                setStroke(1, Color.parseColor("#1E3A5F"))
+            }
+            visibility = View.GONE
+        }
+        root.addView(notesTv, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = 14 })
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        var updDialog: AlertDialog? = null
+        var activeRelease: ConsoleSetupManager.ReleaseInfo? = null
+        var updating = false
+
+        val installBtn = pill("⬇️  DOWNLOAD & INSTALL UPDATE", Color.parseColor("#059669"), Color.WHITE) {
+            val rel = activeRelease ?: return@pill
+            if (updating) return@pill
+            updating = true
+            statusTv.text = "Downloading ${rel.apkName}..."
+            statusTv.setTextColor(Color.parseColor("#38BDF8"))
+            ConsoleSetupManager.downloadAndInstallRowDeckUpdateAsync(
+                context = this,
+                release = rel,
+                onProgress = { msg -> runOnUiThread { statusTv.text = msg } },
+                onDone = { ok, msg ->
+                    runOnUiThread {
+                        updating = false
+                        statusTv.text = if (ok) "✅ $msg" else "⚠️ $msg"
+                        statusTv.setTextColor(Color.parseColor(if (ok) "#4ADE80" else "#FB7185"))
+                    }
+                }
+            )
+        }
+        installBtn.textSize = 14.5f
+        installBtn.setPadding(24, 12, 24, 12)
+        installBtn.visibility = View.GONE
+        btnRow.addView(installBtn, wrapEnd(10))
+
+        val closeBtn = pill("CLOSE", Color.parseColor("#334155"), Color.WHITE) {
+            updDialog?.dismiss()
+        }
+        closeBtn.textSize = 14.5f
+        closeBtn.setPadding(24, 12, 24, 12)
+        btnRow.addView(closeBtn)
+        root.addView(btnRow)
+
+        updDialog = AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        updDialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+        }
+        updDialog.setOnDismissListener { enableImmersiveFullscreen() }
+        updDialog.show()
+        val dm = resources.displayMetrics
+        val targetWidth = (dm.widthPixels * 0.68f).toInt().coerceAtMost(1280)
+        updDialog.window?.apply {
+            setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
+
+        ConsoleSetupManager.checkRowDeckUpdateAsync(currentVer) { rel, err ->
+            runOnUiThread {
+                if (rel == null) {
+                    statusTv.text = "Installed: v$currentVer\n${err ?: "No updates found."}"
+                    statusTv.setTextColor(Color.parseColor("#FACC15"))
+                } else {
+                    activeRelease = rel
+                    val mb = if (rel.apkSizeBytes > 0) " (%.1f MB)".format(rel.apkSizeBytes / (1024.0 * 1024.0)) else ""
+                    if (rel.isNewer) {
+                        statusTv.text = "🎉 New version available: ${rel.tagName}$mb  (installed v$currentVer)\nTap below to update in-place — all profiles & workouts are preserved!"
+                        statusTv.setTextColor(Color.parseColor("#4ADE80"))
+                        installBtn.text = "⬇️  INSTALL ${rel.tagName} NOW"
+                    } else {
+                        statusTv.text = "✅ You're up to date! Installed v$currentVer (latest release: ${rel.tagName}$mb)"
+                        statusTv.setTextColor(Color.parseColor("#4ADE80"))
+                        installBtn.text = "↻  REINSTALL ${rel.tagName}"
+                    }
+                    if (rel.releaseNotes.isNotBlank()) {
+                        notesTv.text = rel.releaseNotes.take(900)
+                        notesTv.visibility = View.VISIBLE
+                    }
+                    installBtn.visibility = View.VISIBLE
+                }
+            }
+        }
     }
 
     private fun applyCalibrationPrefsToEngine() {
@@ -2818,9 +3324,20 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Throwable) {
             }
         }
-        startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (_: Throwable) {
+            AlertDialog.Builder(this)
+                .setTitle("Install SmartTube for Video Workouts?")
+                .setMessage("SmartTube (free, open-source ad-free YouTube) powers RowDeck's Video Workouts and Scenic Rows. Install it now in 1 tap?")
+                .setPositiveButton("Install SmartTube") { _, _ ->
+                    showConsoleSetupDialog(isFirstRun = false)
+                }
+                .setNegativeButton("Not Now", null)
+                .show()
+        }
     }
 
     private fun applyGoal(goal: RowGoal, clearCircuit: Boolean = true) {
