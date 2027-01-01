@@ -90,7 +90,8 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
         avgHr: Int = 0,
         maxHr: Int = 0,
         strokeIq: StrokeIqLiveState? = null,
-        hrAnalytics: HrAnalyticsState? = null
+        hrAnalytics: HrAnalyticsState? = null,
+        goalCompletedOverride: Boolean = false
     ): WorkoutSummary? {
         if (!isRacing) return null
         isRacing = false
@@ -125,7 +126,7 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
 
         // Evaluate awards against PRIOR history before saving
         val badges = mutableListOf<AwardBadge>()
-        val goalReached = when (goal.type) {
+        val goalReached = goalCompletedOverride || when (goal.type) {
             RowGoal.GoalType.DISTANCE -> goal.targetMeters > 0.0 && totalDist >= goal.targetMeters - 1.0
             RowGoal.GoalType.TIME -> goal.targetSeconds > 0.0 && totalSec >= goal.targetSeconds - 1.0
             RowGoal.GoalType.OPEN -> false
@@ -161,7 +162,14 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
         }
 
         val priorRolling = db.getRolling30DayIndex(activeProfile)
-        val effectivePeakWatts = max(peakWatts, finalMetrics.peakWatts)
+        val splitDerivedAvgWatts = if (avgSplit in 60.0..420.0) {
+            val v = 500.0 / avgSplit
+            (2.80 * v * v * v).toInt().coerceIn(0, 1500)
+        } else {
+            finalMetrics.avgWatts
+        }
+        val effectiveAvgWatts = if (splitDerivedAvgWatts > 0) splitDerivedAvgWatts else finalMetrics.avgWatts
+        val effectivePeakWatts = max(max(peakWatts, finalMetrics.peakWatts), effectiveAvgWatts)
         val effectiveCalories = if (hrAnalytics != null && hrAnalytics.connected && hrAnalytics.hrCalories >= 1.0) {
             hrAnalytics.hrCalories
         } else {
@@ -205,7 +213,7 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
                 indexScore = strokeIq?.overallScore ?: 0,
                 best7Watts = strokeIq?.best7StrokeWatts ?: 0.0,
                 best5mWatts = strokeIq?.best5MinWatts ?: 0.0,
-                avgWatts = finalMetrics.avgWatts,
+                avgWatts = effectiveAvgWatts,
                 peakWatts = effectivePeakWatts,
                 calories = effectiveCalories
             )
@@ -225,7 +233,7 @@ class GhostPacerEngine(private val db: WorkoutDatabase) {
             distanceMeters = totalDist,
             durationSeconds = totalSec,
             avgSplitSeconds = avgSplit,
-            avgWatts = finalMetrics.avgWatts,
+            avgWatts = effectiveAvgWatts,
             peakWatts = effectivePeakWatts,
             calories = effectiveCalories,
             goalLabel = goal.label,

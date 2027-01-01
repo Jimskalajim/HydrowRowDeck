@@ -31,13 +31,68 @@ import kotlin.math.sqrt
  */
 class StrokeIqEngine {
 
+    /** Per-stroke biomechanical summary emitted to the Calibration & Live Tuner. */
+    data class StrokeCalSample(
+        val catchPosM: Float,
+        val engagePosM: Float,
+        val releasePosM: Float,
+        val finishPosM: Float,
+        val engagedSpanM: Float,
+        val catchSlipCm: Float,
+        val peakForceN: Float,
+        val peakPosPct: Int,
+        val catchRfd: Int,
+        val curve: FloatArray
+    )
+
     private val lock = Any()
+
+    // User-tunable sensor & curve calibration parameters
+    @Volatile var forceEngageThresholdN: Float = 10f
+    @Volatile var targetPeakPct: Int = 38
+    @Volatile var useCalibratedFullSlide: Boolean = false
+    @Volatile var calibratedCatchPosM: Float = Float.NaN
+    @Volatile var calibratedFinishPosM: Float = Float.NaN
+    @Volatile var calibratedEngagedSpanM: Float = 0f
+
+    // Live 120 Hz sensor telemetry exposed for RowerCalibrationView
+    @Volatile var latestRawPosM: Float = Float.NaN
+        private set
+    @Volatile var latestRawForceN: Float = 0f
+        private set
+    @Volatile var latestRawWatts: Float = 0f
+        private set
+    @Volatile var latestEngagedSpanM: Float = 0f
+        private set
+    @Volatile var latestCatchSlipCm: Float = 0f
+        private set
+    @Volatile var latestPeakForceN: Float = 0f
+        private set
+    @Volatile var latestEngageStartM: Float = Float.NaN
+        private set
+    @Volatile var latestEngageEndM: Float = Float.NaN
+        private set
+    @Volatile var latestDriveCatchM: Float = Float.NaN
+        private set
+    @Volatile var latestDriveFinishM: Float = Float.NaN
+        private set
+    @Volatile var onStrokeCompleted: ((StrokeCalSample) -> Unit)? = null
 
     // Active drive raw sample capture (~120 Hz)
     private var wasDriving = false
+    private var driveHadRealForce = false
+    private var driveStartCatchM = Float.NaN
+    private var driveMaxFinishM = Float.NaN
+    // True clutch-engaged force samples (handleForce >= forceEngageThresholdN)
     private val drivePos = FloatArray(MAX_DRIVE_SAMPLES)
+    private val driveRawPos = FloatArray(MAX_DRIVE_SAMPLES)
     private val driveForce = FloatArray(MAX_DRIVE_SAMPLES)
     private var driveCount = 0
+    // Fallback buffer for Simulator / older V1 firmware without separate Newton force sensor
+    private val fallbackPos = FloatArray(MAX_DRIVE_SAMPLES)
+    private val fallbackRawPos = FloatArray(MAX_DRIVE_SAMPLES)
+    private val fallbackForce = FloatArray(MAX_DRIVE_SAMPLES)
+    private var fallbackCount = 0
 
     // Latest & running-average normalized force curves (24 bins, 0..1)
     private var latestCurve = FloatArray(CURVE_BINS)
@@ -103,7 +158,11 @@ class StrokeIqEngine {
     fun resetSession() {
         synchronized(lock) {
             wasDriving = false
+            driveHadRealForce = false
+            driveStartCatchM = Float.NaN
+            driveMaxFinishM = Float.NaN
             driveCount = 0
+            fallbackCount = 0
             latestCurve = FloatArray(CURVE_BINS)
             sumCurve.fill(0.0)
             avgCurve = FloatArray(CURVE_BINS)
@@ -157,28 +216,67 @@ class StrokeIqEngine {
         driveWatts: Float,
         isDriving: Boolean,
         @Suppress("UNUSED_PARAMETER") strokeCount: Int,
-        @Suppress("UNUSED_PARAMETER") nowMs: Long
+        @Suppress("UNUSED_PARAMETER") nowMs: Long,
+        rawPosM: Float = Float.NaN
     ) {
+        if (rawPosM.isFinite()) latestRawPosM = rawPosM
+        latestRawForceN = abs(force)
+        latestRawWatts = driveWatts.coerceAtLeast(0f)
+
+        val engageThresh = forceEngageThresholdN.coerceIn(5f, 40f)
+        var completedSample: StrokeCalSample? = null
+
         synchronized(lock) {
             if (isDriving) {
                 if (!wasDriving) {
                     driveCount = 0
+                    fallbackCount = 0
+                    driveHadRealForce = false
+                    driveStartCatchM = rawPosM
+                    driveMaxFinishM = rawPosM
                 }
-                if (driveCount < MAX_DRIVE_SAMPLES) {
-                    // Prefer real handleForce when available; fall back to driveWatts envelope
-                    val rawLoad = if (abs(force) >= 1.5f) abs(force) else driveWatts
-                    drivePos[driveCount] = posNorm.coerceIn(0f, 1f)
-                    driveForce[driveCount] = rawLoad.coerceAtLeast(0f)
-                    driveCount++
+                if (rawPosM.isFinite()) {
+                    if (!driveStartCatchM.isFinite()) driveStartCatchM = rawPosM
+                    if (!driveMaxFinishM.isFinite() || abs(rawPosM - driveStartCatchM) > abs(driveMaxFinishM - driveStartCatchM)) {
+                        driveMaxFinishM = rawPosM
+                    }
+                }
+
+                val absF = abs(force)
+                if (absF >= engageThresh) {
+                    // True clutch-engaged handle force (trims out the ~20-25 cm 0 N freewheel dead-zone!)
+                    driveHadRealForce = true
+                    if (driveCount < MAX_DRIVE_SAMPLES) {
+                        drivePos[driveCount] = posNorm.coerceIn(0f, 1f)
+                        driveRawPos[driveCount] = rawPosM
+                        driveForce[driveCount] = absF
+                        driveCount++
+                    }
+                } else if (!driveHadRealForce && driveWatts >= 15f && fallbackCount < MAX_DRIVE_SAMPLES) {
+                    // Fallback for Simulator / V1 firmware where separate Newton force is unavailable
+                    fallbackPos[fallbackCount] = posNorm.coerceIn(0f, 1f)
+                    fallbackRawPos[fallbackCount] = rawPosM
+                    fallbackForce[fallbackCount] = driveWatts.coerceAtLeast(0f)
+                    fallbackCount++
                 }
                 wasDriving = true
             } else {
-                if (wasDriving && driveCount >= 6) {
-                    analyzeCompletedDriveLocked()
+                if (wasDriving) {
+                    if (driveCount >= 6) {
+                        completedSample = analyzeCompletedDriveLocked(useFallback = false)
+                    } else if (!driveHadRealForce && fallbackCount >= 6) {
+                        completedSample = analyzeCompletedDriveLocked(useFallback = true)
+                    }
                 }
                 wasDriving = false
+                driveHadRealForce = false
                 driveCount = 0
+                fallbackCount = 0
             }
+        }
+
+        if (completedSample != null) {
+            onStrokeCompleted?.invoke(completedSample!!)
         }
     }
 
@@ -196,12 +294,19 @@ class StrokeIqEngine {
         synchronized(lock) {
             latestDrRatio = metrics.driveRecoveryRatio
             latestStrokeLengthM = metrics.strokeLengthM
+            // Derive split-consistent continuous watts (2.80 * v^3) so Endurance & Efficiency stay honest!
+            val splitWatts = if (metrics.metersPerSecond >= 0.5) {
+                (2.80 * metrics.metersPerSecond * metrics.metersPerSecond * metrics.metersPerSecond).coerceIn(0.0, 1500.0)
+            } else {
+                0.0
+            }
             val activeW = when {
+                splitWatts >= 15.0 -> splitWatts
                 metrics.watts > 0 -> metrics.watts.toDouble()
                 metrics.avgWatts > 0 -> metrics.avgWatts.toDouble()
                 else -> 0.0
             }
-            if (metrics.avgWatts > 0) latestAvgWatts = metrics.avgWatts.toDouble()
+            if (activeW >= 15.0) latestAvgWatts = activeW
 
             // Ingest new RR-intervals for HRV (RMSSD)
             if (hr.connected && hr.rrIntervalsMs.isNotEmpty() && hr.updatedAtMs > lastRrTimestampMs) {
@@ -315,10 +420,11 @@ class StrokeIqEngine {
             val maxHr = profile.maxHrBpm
             val pctMax = if (hr.bpm > 0) ((hr.bpm * 100.0) / maxHr).roundToInt().coerceIn(0, 120) else 0
             val zIdx = hr.zoneIndexForMaxHr(maxHr)
-            val liveWPerBeat = if (hr.bpm > 0 && activeW >= 15.0) {
-                activeW / hr.bpm.toDouble()
-            } else if (wattsPerBeatHistory.isNotEmpty()) {
+            val liveWPerBeat = if (wattsPerBeatHistory.isNotEmpty()) {
+                // Report true session-average W/bpm so coast-down watts at Finish never drag it to 0.13!
                 wattsPerBeatHistory.average()
+            } else if (hr.bpm > 0 && activeW >= 15.0) {
+                activeW / hr.bpm.toDouble()
             } else {
                 0.0
             }
@@ -394,55 +500,110 @@ class StrokeIqEngine {
         }
     }
 
-    private fun analyzeCompletedDriveLocked() {
-        // 1) Resample raw (posNorm, force) onto 24 uniform bins across the drive [minPos..maxPos]
-        var minP = 1f
-        var maxP = 0f
+    private fun analyzeCompletedDriveLocked(useFallback: Boolean): StrokeCalSample? {
+        val count = if (useFallback) fallbackCount else driveCount
+        val posArr = if (useFallback) fallbackPos else drivePos
+        val rawPosArr = if (useFallback) fallbackRawPos else driveRawPos
+        val forceArr = if (useFallback) fallbackForce else driveForce
+        if (count < 6) return null
+
+        // 1) Measure true clutch-engaged handle span, peak force (N), and Catch Slip (cm)
+        var minP = Float.MAX_VALUE
+        var maxP = -Float.MAX_VALUE
         var peakForce = 0f
-        for (i in 0 until driveCount) {
-            val p = drivePos[i]
-            val f = driveForce[i]
+        var hasRawM = true
+        for (i in 0 until count) {
+            val rp = rawPosArr[i]
+            if (!rp.isFinite()) hasRawM = false
+            val p = if (hasRawM) rp else posArr[i]
+            val f = forceArr[i]
             if (p < minP) minP = p
             if (p > maxP) maxP = p
             if (f > peakForce) peakForce = f
         }
-        if (peakForce < 4f) return
+        if (peakForce < 8f) return null
 
-        val spanP = (maxP - minP).coerceAtLeast(0.08f)
+        val engageStartM = if (hasRawM) rawPosArr[0] else Float.NaN
+        val engageEndM = if (hasRawM) rawPosArr[count - 1] else Float.NaN
+        val engagedSpanM = if (hasRawM) abs(maxP - minP) else 0f
+        val catchSlipCm = if (hasRawM && driveStartCatchM.isFinite()) {
+            (abs(engageStartM - driveStartCatchM) * 100f).coerceIn(0f, 65f)
+        } else {
+            0f
+        }
+        latestPeakForceN = peakForce
+        latestEngagedSpanM = engagedSpanM
+        latestCatchSlipCm = catchSlipCm
+        latestEngageStartM = engageStartM
+        latestEngageEndM = engageEndM
+        latestDriveCatchM = driveStartCatchM
+        latestDriveFinishM = driveMaxFinishM
+
+        // Choose binning coordinate range: either per-stroke engaged span [minP..maxP]
+        // OR the user's calibrated full slide span (so legs-only shows in front half, arms-only in back half!).
+        val useFullSlideScale = useCalibratedFullSlide &&
+            hasRawM &&
+            calibratedCatchPosM.isFinite() &&
+            calibratedFinishPosM.isFinite() &&
+            calibratedEngagedSpanM >= 0.35f
+
+        val scaleStart: Float
+        val scaleSpan: Float
+        if (useFullSlideScale) {
+            val pullDir = if (calibratedFinishPosM >= calibratedCatchPosM) 1f else -1f
+            // Anchor 0% at typical clutch engage position (catch + ~18cm) through full finish
+            val typicalSlipM = (abs(calibratedFinishPosM - calibratedCatchPosM) - calibratedEngagedSpanM).coerceIn(0.08f, 0.28f)
+            scaleStart = calibratedCatchPosM + pullDir * typicalSlipM
+            scaleSpan = (calibratedFinishPosM - scaleStart).let { if (abs(it) < 0.35f) pullDir * 0.85f else it }
+        } else {
+            scaleStart = if (hasRawM && engageEndM < engageStartM) maxP else minP
+            val rawSpan = maxP - minP
+            scaleSpan = if (hasRawM && engageEndM < engageStartM) -rawSpan.coerceAtLeast(0.08f) else rawSpan.coerceAtLeast(0.08f)
+        }
+
         val binSum = FloatArray(CURVE_BINS)
         val binCnt = IntArray(CURVE_BINS)
-        var driveMeanWatts = 0.0
 
-        for (i in 0 until driveCount) {
-            val normP = if (maxP - minP >= 0.08f) {
-                ((drivePos[i] - minP) / spanP).coerceIn(0f, 0.999f)
+        for (i in 0 until count) {
+            val coord = if (hasRawM) rawPosArr[i] else posArr[i]
+            val normP = if (abs(maxP - minP) >= 0.06f) {
+                ((coord - scaleStart) / scaleSpan).coerceIn(0f, 0.999f)
             } else {
-                // Fallback to time-order binning if handle position span was minimal
-                (i.toFloat() / driveCount.toFloat()).coerceIn(0f, 0.999f)
+                (i.toFloat() / count.toFloat()).coerceIn(0f, 0.999f)
             }
             val b = (normP * CURVE_BINS).toInt().coerceIn(0, CURVE_BINS - 1)
-            binSum[b] += driveForce[i]
+            binSum[b] += forceArr[i]
             binCnt[b]++
-            driveMeanWatts += driveForce[i]
         }
-        driveMeanWatts /= driveCount
 
-        // Fill empty bins via linear interpolation & normalize 0..1
+        // Fill interior empty bins via linear interpolation (keep outer unreached bins at 0 in Full Slide mode!)
         val curve = FloatArray(CURVE_BINS)
+        var firstFilled = -1
+        var lastFilled = -1
         for (b in 0 until CURVE_BINS) {
-            curve[b] = if (binCnt[b] > 0) (binSum[b] / binCnt[b]) / peakForce else -1f
+            if (binCnt[b] > 0) {
+                curve[b] = (binSum[b] / binCnt[b]) / peakForce
+                if (firstFilled < 0) firstFilled = b
+                lastFilled = b
+            } else {
+                curve[b] = -1f
+            }
         }
         for (b in 0 until CURVE_BINS) {
             if (curve[b] < 0f) {
-                var l = b - 1
-                while (l >= 0 && curve[l] < 0f) l--
-                var r = b + 1
-                while (r < CURVE_BINS && curve[r] < 0f) r++
-                curve[b] = when {
-                    l >= 0 && r < CURVE_BINS -> curve[l] + (curve[r] - curve[l]) * ((b - l).toFloat() / (r - l))
-                    l >= 0 -> curve[l]
-                    r < CURVE_BINS -> curve[r]
-                    else -> 0f
+                if (useFullSlideScale && (b < firstFilled || b > lastFilled)) {
+                    curve[b] = 0f
+                } else {
+                    var l = b - 1
+                    while (l >= 0 && curve[l] < 0f) l--
+                    var r = b + 1
+                    while (r < CURVE_BINS && curve[r] < 0f) r++
+                    curve[b] = when {
+                        l >= 0 && r < CURVE_BINS -> curve[l] + (curve[r] - curve[l]) * ((b - l).toFloat() / (r - l))
+                        l >= 0 -> curve[l]
+                        r < CURVE_BINS -> curve[r]
+                        else -> 0f
+                    }
                 }
             }
         }
@@ -480,25 +641,26 @@ class StrokeIqEngine {
             val v = smooth[b]
             if (v > leftPeak && dipAfterLeft > 0.92f) {
                 leftPeak = v
-            } else if (leftPeak >= 0.65f && v < dipAfterLeft) {
+            } else if (leftPeak >= 0.60f && v < dipAfterLeft) {
                 dipAfterLeft = v
                 rightPeakAfterDip = v
             } else if (dipAfterLeft < leftPeak - 0.14f && v > rightPeakAfterDip) {
                 rightPeakAfterDip = v
             }
         }
-        if (leftPeak >= 0.65f && rightPeakAfterDip - dipAfterLeft >= 0.14f) {
+        if (leftPeak >= 0.60f && rightPeakAfterDip - dipAfterLeft >= 0.14f) {
             hasDoublePeak = true
         }
 
-        // 3) Shape Match Score (0..1000) against IDEAL_CURVE
+        // 3) Shape Match Score (0..1000) against user-tuned ideal curve (default 38% peak)
+        val idealCurve = buildIdealCurve(targetPeakPct)
         var dot = 0.0
         var normA = 0.0
         var normB = 0.0
         var absDiffSum = 0.0
         for (b in 0 until CURVE_BINS) {
             val a = smooth[b].toDouble()
-            val t = IDEAL_CURVE[b].toDouble()
+            val t = idealCurve[b].toDouble()
             dot += a * t
             normA += a * a
             normB += t * t
@@ -510,15 +672,21 @@ class StrokeIqEngine {
         val doublePeakPenalty = if (hasDoublePeak) 95.0 else 0.0
         val shapeScore = (shapeRaw - doublePeakPenalty).roundToInt().coerceIn(150, 1000)
 
-        // 4) Catch Rate of Force Development (RFD): force built by first ~20% of drive (bins 1..4)
-        val earlyMean = ((smooth[1] + smooth[2] + smooth[3] + smooth[4]) / 4.0)
-        // Ideal earlyMean is ~0.58; < 0.34 indicates slipping/soft catch
-        val rfdRatio = (earlyMean / 0.58).coerceIn(0.15, 1.15)
-        latestCatchRfd = (min(1.0, rfdRatio) * 1000.0).roundToInt().coerceIn(150, 1000)
+        // 4) Recalibrated Catch Rate of Force Development (RFD) for true clutch-engaged force:
+        // combines steepness of the initial engaged ramp (bins 0..3) + clutch-slip crispness (cm)
+        val earlyMean = ((smooth[0] + smooth[1] + smooth[2] + smooth[3]) / 4.0)
+        val rampScore = ((earlyMean / 0.72).coerceIn(0.20, 1.0) * 1000.0)
+        val slipScore = if (hasRawM && catchSlipCm > 0.5f) {
+            (1000.0 - ((catchSlipCm - 18.0).coerceAtLeast(0.0) * 20.0)).coerceIn(450.0, 1000.0)
+        } else {
+            rampScore
+        }
+        latestCatchRfd = (rampScore * 0.75 + slipScore * 0.25).roundToInt().coerceIn(150, 1000)
 
-        // 5) Tail-heaviness (leaning back / excessive upper-body finish)
+        // 5) Tail-heaviness relative to user's tuned targetPeakPct (default 38% -> late > 52%)
         val tailMean = ((smooth[16] + smooth[17] + smooth[18] + smooth[19] + smooth[20]) / 5.0)
-        val isLateFinish = latestPeakPosPct > 54 || tailMean > 0.64
+        val latePeakCutoff = (targetPeakPct + 14).coerceIn(48, 66)
+        val isLateFinish = latestPeakPosPct > latePeakCutoff || tailMean > 0.70
 
         // 6) Recovery smoothness (Drive:Recovery ratio ideal ~1:2.0 => ratio 1.8..2.4)
         val dr = latestDrRatio
@@ -589,9 +757,8 @@ class StrokeIqEngine {
             }
         }
 
-        // 10) Update sliding 7-consecutive-stroke peak Power window
-        // Use actual stroke watts from active metrics if available, else drive envelope
-        val strokeW = max(latestAvgWatts, driveMeanWatts * 1.15)
+        // 10) Update sliding 7-consecutive-stroke peak Power window using true pace/stroke watts
+        val strokeW = latestAvgWatts
         if (strokeW >= 15.0) {
             if (recent7StrokeWatts.size >= 7) recent7StrokeWatts.removeFirst()
             recent7StrokeWatts.addLast(strokeW)
@@ -600,6 +767,19 @@ class StrokeIqEngine {
                 if (avg7 > best7StrokeWatts) best7StrokeWatts = avg7
             }
         }
+
+        return StrokeCalSample(
+            catchPosM = if (driveStartCatchM.isFinite()) driveStartCatchM else engageStartM,
+            engagePosM = engageStartM,
+            releasePosM = engageEndM,
+            finishPosM = if (driveMaxFinishM.isFinite()) driveMaxFinishM else engageEndM,
+            engagedSpanM = engagedSpanM,
+            catchSlipCm = catchSlipCm,
+            peakForceN = peakForce,
+            peakPosPct = latestPeakPosPct,
+            catchRfd = latestCatchRfd,
+            curve = smooth.copyOf()
+        )
     }
 
     /**
@@ -829,14 +1009,36 @@ class StrokeIqEngine {
 
         /**
          * Ideal biomechanical rowing force curve (24 bins across 0% catch -> 100% finish):
-         * rapid leg engagement at the catch, smooth front-loaded peak at ~38-42%,
+         * rapid leg engagement at the catch, smooth front-loaded peak at ~38%,
          * broad core transfer shoulder, and clean tapered arm finish.
          */
-        val IDEAL_CURVE = floatArrayOf(
-            0.08f, 0.28f, 0.50f, 0.68f, 0.82f, 0.91f,
-            0.97f, 1.00f, 0.99f, 0.96f, 0.91f, 0.85f,
-            0.78f, 0.71f, 0.64f, 0.57f, 0.50f, 0.43f,
-            0.35f, 0.28f, 0.21f, 0.14f, 0.08f, 0.03f
-        )
+        val IDEAL_CURVE = buildIdealCurve(38)
+
+        /**
+         * Generates a smooth asymmetric rowing haystack curve peaking at [targetPeakPct]% (28..50).
+         */
+        fun buildIdealCurve(targetPeakPct: Int): FloatArray {
+            val peakX = (targetPeakPct.coerceIn(28, 50) / 100.0)
+            val out = FloatArray(CURVE_BINS)
+            var maxVal = 0.001
+            for (b in 0 until CURVE_BINS) {
+                val x = (b + 0.5) / CURVE_BINS.toDouble()
+                val v = if (x <= peakX) {
+                    val u = (x / peakX).coerceIn(0.0, 1.0)
+                    // Fast crisp catch ramp (sin^0.78)
+                    Math.sin(u * Math.PI * 0.5).pow(0.78)
+                } else {
+                    val u = ((x - peakX) / (1.0 - peakX)).coerceIn(0.0, 1.0)
+                    // Broad core transfer shoulder tapering smoothly to finish
+                    Math.cos(u * Math.PI * 0.5).pow(1.15)
+                }
+                out[b] = v.toFloat()
+                if (v > maxVal) maxVal = v
+            }
+            for (b in 0 until CURVE_BINS) {
+                out[b] = (out[b] / maxVal).toFloat().coerceIn(0.02f, 1f)
+            }
+            return out
+        }
     }
 }

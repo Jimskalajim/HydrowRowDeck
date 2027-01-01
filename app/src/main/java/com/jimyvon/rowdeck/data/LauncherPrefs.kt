@@ -33,6 +33,7 @@ enum class WallpaperTheme(
 enum class PullToStartMode(val id: String, val label: String) {
     OFF("off", "Off (Stay on Home)"),
     LAST_USED("last", "Last Used Game/View"),
+    RIVER_DRUM("drum", "River Drum"),
     AURORA("aurora", "Aurora Chase"),
     FIGHTER("fighter", "Rocket Fighter Chase"),
     ROCKET("rocket", "Vertical Rocket Race"),
@@ -122,6 +123,68 @@ class LauncherPrefs(context: Context) {
         prefs.edit().putString(profileKey("pts", profileName), mode.id).apply()
     }
 
+    // --- Rower Sensor & Force-Curve Calibration ---
+
+    fun getForceEngageThresholdN(): Float =
+        prefs.getFloat(KEY_FORCE_ENGAGE_N, 10f).coerceIn(5f, 40f)
+
+    fun setForceEngageThresholdN(newtons: Float) {
+        prefs.edit().putFloat(KEY_FORCE_ENGAGE_N, newtons.coerceIn(5f, 40f)).apply()
+    }
+
+    fun getTargetPeakPct(): Int =
+        prefs.getInt(KEY_TARGET_PEAK_PCT, 38).coerceIn(28, 50)
+
+    fun setTargetPeakPct(pct: Int) {
+        prefs.edit().putInt(KEY_TARGET_PEAK_PCT, pct.coerceIn(28, 50)).apply()
+    }
+
+    fun getUseCalibratedFullSlide(): Boolean =
+        prefs.getBoolean(KEY_USE_FULL_SLIDE, false)
+
+    fun setUseCalibratedFullSlide(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_FULL_SLIDE, enabled).apply()
+    }
+
+    fun getCalibratedCatchM(): Float = prefs.getFloat(KEY_CAL_CATCH_M, Float.NaN)
+    fun getCalibratedFinishM(): Float = prefs.getFloat(KEY_CAL_FINISH_M, Float.NaN)
+    fun getCalibratedEngagedSpanM(): Float = prefs.getFloat(KEY_CAL_ENGAGED_SPAN_M, 0f)
+    fun getCalibratedSlipCm(): Float = prefs.getFloat(KEY_CAL_SLIP_CM, 0f)
+
+    fun hasSlideCalibration(): Boolean =
+        getCalibratedCatchM().isFinite() && getCalibratedFinishM().isFinite() && getCalibratedEngagedSpanM() >= 0.35f
+
+    fun saveSlideCalibration(catchM: Float, finishM: Float, engagedSpanM: Float, avgSlipCm: Float) {
+        prefs.edit()
+            .putFloat(KEY_CAL_CATCH_M, catchM)
+            .putFloat(KEY_CAL_FINISH_M, finishM)
+            .putFloat(KEY_CAL_ENGAGED_SPAN_M, engagedSpanM)
+            .putFloat(KEY_CAL_SLIP_CM, avgSlipCm)
+            .apply()
+    }
+
+    fun clearSlideCalibration() {
+        prefs.edit()
+            .remove(KEY_CAL_CATCH_M)
+            .remove(KEY_CAL_FINISH_M)
+            .remove(KEY_CAL_ENGAGED_SPAN_M)
+            .remove(KEY_CAL_SLIP_CM)
+            .putBoolean(KEY_USE_FULL_SLIDE, false)
+            .apply()
+    }
+
+    // --- Shared River Drum / Bluetooth Audio Sync Lead (ms; -1 = AUTO) ---
+
+    fun getAudioSyncOverrideMs(): Int {
+        val drumPrefs = appContext.getSharedPreferences("rowdeck_river_drum", Context.MODE_PRIVATE)
+        return drumPrefs.getInt("river_drum_audio_sync_ms", -1)
+    }
+
+    fun setAudioSyncOverrideMs(ms: Int) {
+        val drumPrefs = appContext.getSharedPreferences("rowdeck_river_drum", Context.MODE_PRIVATE)
+        drumPrefs.edit().putInt("river_drum_audio_sync_ms", ms).apply()
+    }
+
     // --- Per-User MRU Card Ordering per Row ---
 
     fun recordCardUsed(profileName: String, rowKey: String, cardId: String) {
@@ -168,6 +231,13 @@ class LauncherPrefs(context: Context) {
         private const val KEY_LOGIN_TIMEOUT_MIN = "login_timeout_min"
         private const val KEY_LAST_ACTIVE_MS = "last_active_ms"
         private const val KEY_PENDING_LOGIN_WAKE = "pending_login_on_wake"
+        private const val KEY_FORCE_ENGAGE_N = "cal_force_engage_n"
+        private const val KEY_TARGET_PEAK_PCT = "cal_target_peak_pct"
+        private const val KEY_USE_FULL_SLIDE = "cal_use_full_slide"
+        private const val KEY_CAL_CATCH_M = "cal_catch_m"
+        private const val KEY_CAL_FINISH_M = "cal_finish_m"
+        private const val KEY_CAL_ENGAGED_SPAN_M = "cal_engaged_span_m"
+        private const val KEY_CAL_SLIP_CM = "cal_slip_cm"
 
         const val ROW_WORKOUTS = "workouts"
         const val ROW_VIDEO_WORKOUTS = "video_workouts"

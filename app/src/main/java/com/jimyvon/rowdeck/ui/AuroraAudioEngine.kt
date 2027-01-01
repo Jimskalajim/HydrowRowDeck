@@ -405,21 +405,32 @@ class AuroraAudioEngine {
         var smoothPad2Freq = 288.33
         var smoothPad3Freq = 342.88
 
+        var trackPlaying = false
         try {
-            track.play()
             while (running) {
                 if (!active) {
-                    if (masterVol > 0.001f) {
+                    if (trackPlaying) {
                         masterVol = 0f
-                        pcm.fill(0)
-                        track.write(pcm, 0, pcm.size)
+                        try {
+                            track.pause()
+                            track.flush()
+                        } catch (_: Throwable) {
+                        }
+                        trackPlaying = false
                     }
                     try {
-                        Thread.sleep(45L)
+                        Thread.sleep(80L)
                     } catch (_: InterruptedException) {
                         break
                     }
                     continue
+                }
+                if (!trackPlaying) {
+                    try {
+                        track.play()
+                        trackPlaying = true
+                    } catch (_: Throwable) {
+                    }
                 }
 
                 val mode = musicMode

@@ -61,7 +61,7 @@ object LiveTelemetryBus {
 
     /** Direct high-rate (~120 Hz) drive force-curve hook for StrokeIqEngine. */
     @Volatile
-    var onDriveForceSample: ((posNorm: Float, force: Float, driveWatts: Float, isDriving: Boolean, strokeCount: Int, nowMs: Long) -> Unit)? = null
+    var onDriveForceSample: ((posNorm: Float, force: Float, driveWatts: Float, isDriving: Boolean, strokeCount: Int, nowMs: Long, rawPosM: Float) -> Unit)? = null
 
     fun emitDriveForceSample(
         posNorm: Float,
@@ -69,9 +69,10 @@ object LiveTelemetryBus {
         driveWatts: Float,
         isDriving: Boolean,
         strokeCount: Int,
-        nowMs: Long
+        nowMs: Long,
+        rawPosM: Float = Float.NaN
     ) {
-        onDriveForceSample?.invoke(posNorm.coerceIn(0f, 1f), force, driveWatts.coerceAtLeast(0f), isDriving, strokeCount, nowMs)
+        onDriveForceSample?.invoke(posNorm.coerceIn(0f, 1f), force, driveWatts.coerceAtLeast(0f), isDriving, strokeCount, nowMs, rawPosM)
     }
 
     // High-frequency (~60 Hz) zero-allocation handle telemetry for 1:1 oar & thruster sync

@@ -20,6 +20,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.CheckBox
 import android.widget.EditText
@@ -63,9 +64,11 @@ import com.jimyvon.rowdeck.ui.ForceCurveMiniView
 import com.jimyvon.rowdeck.ui.HomeCardItem
 import com.jimyvon.rowdeck.ui.HomeDashboardView
 import com.jimyvon.rowdeck.ui.HrZoneBarView
+import com.jimyvon.rowdeck.ui.RowerCalibrationView
 import com.jimyvon.rowdeck.ui.PerformanceIndexRingView
 import com.jimyvon.rowdeck.ui.PredatorChaseView
 import com.jimyvon.rowdeck.ui.ProfilePickerView
+import com.jimyvon.rowdeck.ui.RiverDrumView
 import com.jimyvon.rowdeck.ui.ScenicWallpaperView
 import com.jimyvon.rowdeck.ui.ScenicWaterView
 import com.jimyvon.rowdeck.ui.ScreensaverOverlayView
@@ -122,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chaseView: PredatorChaseView
     private lateinit var auroraView: AuroraChaseView
     private lateinit var coachView: StrokeCoachView
+    private lateinit var drumView: RiverDrumView
     private lateinit var profileBtn: TextView
     private lateinit var statusChip: TextView
     private lateinit var streakChip: TextView
@@ -155,6 +159,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chaseBtn: TextView
     private lateinit var auroraBtn: TextView
     private lateinit var coachBtn: TextView
+    private lateinit var drumBtn: TextView
     private lateinit var iqBtn: TextView
     private lateinit var simBtn: TextView
     private lateinit var activeIqPanel: StrokeIqSidePanelView
@@ -176,8 +181,10 @@ class MainActivity : AppCompatActivity() {
     private var chaseMode = false
     private var auroraMode = false
     private var coachMode = false
+    private var drumMode = false
     private var isInForeground = false
     private var ghostOverlayActive = false
+    private var calibrationTunerOpen = false
     private var armedForFirstPull = false
     private var pendingSummary: WorkoutSummary? = null
     private var showIqPanel = true
@@ -191,9 +198,12 @@ class MainActivity : AppCompatActivity() {
     private var lastRowActivityMs = 0L
     private var screenHeldAwake = false
     private var lastClockTickMs = 0L
+    private var lastUiTickMonoMs = 0L
     private var lastUserInteractionMs = System.currentTimeMillis()
     private var lastScreensaverShiftMs = 0L
-    private var monitorSleepDispatched = false
+    private var telemetryPausedForSleep = false
+    @Volatile private var hardwareBacklightOff = false
+    @Volatile private var savedBacklightLevel = 255
     private var currentBrightnessOverride = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     // Per-row award & HR tracking state
@@ -216,6 +226,7 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    pauseTelemetryForSleep()
                     if (launcherPrefs.getLoginTimeoutMinutes() >= 0) {
                         launcherPrefs.setPendingLoginOnWake(true)
                     }
@@ -225,9 +236,13 @@ class MainActivity : AppCompatActivity() {
                     if (::auroraView.isInitialized) {
                         auroraView.pauseLoop()
                     }
+                    if (::drumView.isInitialized) {
+                        drumView.pauseLoop()
+                    }
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    monitorSleepDispatched = false
+                    resumeTelemetryAfterWake()
+                    setHardwareBacklightOff(false)
                     lastUserInteractionMs = System.currentTimeMillis()
                     if (::screensaverOverlay.isInitialized && screensaverOverlay.getStage() > 0) {
                         screensaverOverlay.setStage(0)
@@ -247,12 +262,18 @@ class MainActivity : AppCompatActivity() {
     private val uiTick = object : Runnable {
         override fun run() {
             val tickMs = when {
-                isInForeground && screenMode == ScreenMode.ACTIVE_ROW && (chaseMode || auroraMode || coachMode) -> 33L
+                isInForeground && screenMode == ScreenMode.ACTIVE_ROW && (chaseMode || auroraMode || coachMode || drumMode) -> 33L
                 isInForeground && screenMode == ScreenMode.ACTIVE_ROW -> 100L
                 isInForeground -> 250L
                 else -> 160L
             }
-            val dtSec = tickMs / 1000.0
+            val nowMono = android.os.SystemClock.elapsedRealtime()
+            val dtSec = if (lastUiTickMonoMs > 0L) {
+                ((nowMono - lastUiTickMonoMs) / 1000.0).coerceIn(0.01, 0.5)
+            } else {
+                tickMs / 1000.0
+            }
+            lastUiTickMonoMs = nowMono
             val base = if (simEnabled) {
                 simElapsedSec += dtSec
                 val sim = engine.stepSimulator(simElapsedSec, simDistM, dtSec)
@@ -288,8 +309,7 @@ class MainActivity : AppCompatActivity() {
                     circuitWallClockStartMs = System.currentTimeMillis()
                     lastIntervalPhaseIdx = -1
                 }
-                startStopBtn.text = "SAVE ROW"
-                (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B45309"))
+                styleStartStopButton(isRunning = true)
                 fireBanner("🚀 ROW STARTED!", "${activeGoal.label} — let's go!", "#10B981")
             }
 
@@ -361,8 +381,8 @@ class MainActivity : AppCompatActivity() {
                     else -> manualTargetDrag
                 }
 
-                // Pull-to-Start detection on Home screen
-                if (screenMode == ScreenMode.HOME && !engine.isRacing && live.watts >= 20) {
+                // Pull-to-Start detection on Home screen (paused while Calibration Tuner or Serial Recording is active!)
+                if (screenMode == ScreenMode.HOME && !engine.isRacing && !calibrationTunerOpen && !serial.isRecording() && live.watts >= 20) {
                     val pts = launcherPrefs.getPullToStart(currentProfile.name)
                     if (pts != PullToStartMode.OFF) {
                         val targetMode = resolvePullToStartMode(pts)
@@ -382,6 +402,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     ScreenMode.ACTIVE_ROW -> {
                         when {
+                            drumMode -> drumView.updateState(state, displayDrag)
                             coachMode -> coachView.updateState(state.metrics, iqState, hrAnalytics)
                             auroraMode -> auroraView.updateState(state, displayDrag)
                             chaseMode -> chaseView.updateState(state)
@@ -438,62 +459,64 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 2-stage screensaver & monitor shutoff:
-                // Stage 0 (0-10 min idle): Normal screen
-                // Stage 1 (10-15 min idle): Dimmed ambient clock screensaver over static water photo
-                // Stage 2 (15+ min idle): Disable monitor hardware (KEYCODE_SLEEP) -> wakes straight to Login Screen
+                // Option 1: 2-stage hardware-backlight screensaver (zero UARTIRQ bounce, instant tap-or-pull wake!)
+                // Stage 0 (0-5 min idle): Normal screen
+                // Stage 1 (5-15 min idle): Dimmed drifting ambient clock + pause game/wallpaper loops
+                // Stage 2 (15+ min idle): Pure #000000 black + hardware LED backlight PWM = 0 (zero glow,
+                //   zero panel wear, ~75-85% power drop) while keeping touch & serial alive so either
+                //   tapping the screen OR pulling the rower handle wakes instantaneously into Login!
+                // FLAG_KEEP_SCREEN_ON stays held while RowDeck is foreground so Android's SetPowerMode(0)
+                // never arms the noisy UARTIRQ pin that flashes the screen back on 10 us later.
                 val nowMs = System.currentTimeMillis()
-                val activelyRowing = state.metrics.watts >= 10 || state.metrics.spm > 0
+                val handlePulled = (nowMs - LiveTelemetryBus.handleUpdatedAtMs) < 1500L && LiveTelemetryBus.handleIsDriving
+                val activelyRowing = state.metrics.watts >= 10 || state.metrics.spm > 0 || handlePulled
                 val activeMotion = videoIsPlaying || activelyRowing
                 if (activeMotion) {
                     lastRowActivityMs = nowMs
                     lastUserInteractionMs = nowMs
-                    monitorSleepDispatched = false
-                    if (screensaverOverlay.getStage() > 0) {
+                    if (screensaverOverlay.getStage() > 0 || hardwareBacklightOff) {
                         wakeFromScreensaver()
                     }
                 }
                 val idleMs = nowMs - lastUserInteractionMs
-                val screensaverDelayMs = 10 * 60_000L
-                val monitorOffDelayMs = 15 * 60_000L // 10 min + 5 more min of screensaver
-                val wantAwake: Boolean
+                val screensaverDelayMs = 5 * 60_000L
+                val stage2BlackDelayMs = 15 * 60_000L
+
                 if (videoIsPlaying || ghostOverlayActive || activelyRowing) {
+                    if (hardwareBacklightOff) setHardwareBacklightOff(false)
                     if (screensaverOverlay.getStage() != 0) screensaverOverlay.setStage(0)
                     setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
-                    monitorSleepDispatched = false
-                    wantAwake = true
-                } else if (idleMs >= monitorOffDelayMs) {
-                    screensaverOverlay.setStage(2)
-                    setWindowBrightness(0.01f)
+                } else if (idleMs >= stage2BlackDelayMs) {
+                    if (screensaverOverlay.getStage() != 2) {
+                        pauseLoopsForScreensaver()
+                        screensaverOverlay.setStage(2)
+                        setWindowBrightness(0.01f)
+                        setHardwareBacklightOff(true)
+                    }
                     if (launcherPrefs.getLoginTimeoutMinutes() >= 0) {
                         launcherPrefs.setPendingLoginOnWake(true)
                     }
-                    wantAwake = false
-                    if (!monitorSleepDispatched) {
-                        monitorSleepDispatched = true
-                        putMonitorToSleepViaSu()
-                    }
                 } else if (idleMs >= screensaverDelayMs) {
-                    screensaverOverlay.setStage(1)
-                    setWindowBrightness(0.22f)
-                    if (nowMs - lastScreensaverShiftMs >= 60_000L) {
+                    if (hardwareBacklightOff) setHardwareBacklightOff(false)
+                    if (screensaverOverlay.getStage() != 1) {
+                        pauseLoopsForScreensaver()
+                        screensaverOverlay.setStage(1)
+                        setWindowBrightness(0.18f)
+                        lastScreensaverShiftMs = nowMs
+                    } else if (nowMs - lastScreensaverShiftMs >= 60_000L) {
                         lastScreensaverShiftMs = nowMs
                         screensaverOverlay.updateClock(shiftPosition = true)
                     }
-                    wantAwake = true
                 } else {
+                    if (hardwareBacklightOff) setHardwareBacklightOff(false)
                     if (screensaverOverlay.getStage() != 0) screensaverOverlay.setStage(0)
                     setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
-                    monitorSleepDispatched = false
-                    wantAwake = true
                 }
-                if (wantAwake != screenHeldAwake) {
-                    screenHeldAwake = wantAwake
-                    if (wantAwake) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    }
+
+                // Always keep FLAG_KEEP_SCREEN_ON while RowDeck manages hardware LED backlight directly
+                if (!screenHeldAwake) {
+                    screenHeldAwake = true
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
 
@@ -513,8 +536,9 @@ class MainActivity : AppCompatActivity() {
 
         engine = GhostPacerEngine(db)
         strokeIqEngine = StrokeIqEngine()
-        LiveTelemetryBus.onDriveForceSample = { posNorm, force, driveWatts, isDriving, strokeCount, nowMs ->
-            strokeIqEngine.onForceSample(posNorm, force, driveWatts, isDriving, strokeCount, nowMs)
+        applyCalibrationPrefsToEngine()
+        LiveTelemetryBus.onDriveForceSample = { posNorm, force, driveWatts, isDriving, strokeCount, nowMs, rawPosM ->
+            strokeIqEngine.onForceSample(posNorm, force, driveWatts, isDriving, strokeCount, nowMs, rawPosM)
         }
         if (db.getRecentSessions(null, 1).isEmpty()) {
             db.seedDemoHistoryIfEmpty(currentProfile.name)
@@ -570,11 +594,13 @@ class MainActivity : AppCompatActivity() {
 
         serial.start(currentProfile.name)
         hrClient.autoReconnectSavedIfReady()
+        ensureNativeSleepSettingsViaSu()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         lastUserInteractionMs = System.currentTimeMillis()
-        if (::screensaverOverlay.isInitialized && screensaverOverlay.getStage() > 0) {
+        resumeTelemetryAfterWake()
+        if (::screensaverOverlay.isInitialized && (screensaverOverlay.getStage() > 0 || hardwareBacklightOff)) {
             if (ev.action == MotionEvent.ACTION_DOWN) {
                 wakeFromScreensaver()
             }
@@ -583,30 +609,102 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    private fun pauseTelemetryForSleep() {
+        if (telemetryPausedForSleep) return
+        telemetryPausedForSleep = true
+        if (::serial.isInitialized) {
+            serial.pauseTelemetryStream()
+        }
+    }
+
+    private fun resumeTelemetryAfterWake() {
+        if (!telemetryPausedForSleep) return
+        telemetryPausedForSleep = false
+        if (::serial.isInitialized) {
+            serial.resumeTelemetryStream()
+        }
+    }
+
+    private fun pauseLoopsForScreensaver() {
+        if (::wallpaperView.isInitialized) wallpaperView.pauseWallpaper()
+        if (::auroraView.isInitialized) auroraView.pauseLoop()
+        if (::drumView.isInitialized) drumView.pauseLoop()
+    }
+
+    private fun setHardwareBacklightOff(off: Boolean) {
+        if (off) {
+            if (hardwareBacklightOff) return
+            hardwareBacklightOff = true
+            Thread({
+                try {
+                    // Snapshot current brightness before blanking, wait for WindowManager brightness settle, then cut LED PWM to 0
+                    val curProc = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat /sys/class/leds/lcd-backlight/brightness"))
+                    val curVal = curProc.inputStream.bufferedReader().readText().trim().toIntOrNull()
+                    curProc.waitFor()
+                    if (curVal != null && curVal >= 30) {
+                        savedBacklightLevel = curVal.coerceIn(80, 255)
+                    }
+                    Thread.sleep(220L)
+                    if (!hardwareBacklightOff) return@Thread
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", "echo 0 > /sys/class/leds/lcd-backlight/brightness")).waitFor()
+                } catch (_: Throwable) {
+                }
+            }, "RowDeckBacklightOff").apply {
+                isDaemon = true
+                start()
+            }
+        } else {
+            if (!hardwareBacklightOff) return
+            hardwareBacklightOff = false
+            val restoreLevel = savedBacklightLevel.coerceIn(120, 255)
+            Thread({
+                try {
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", "echo $restoreLevel > /sys/class/leds/lcd-backlight/brightness")).waitFor()
+                } catch (_: Throwable) {
+                }
+            }, "RowDeckBacklightOn").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
     private fun wakeFromScreensaver() {
-        val wasBlackScreen = screensaverOverlay.getStage() >= 2 || launcherPrefs.consumePendingLoginOnWake()
-        monitorSleepDispatched = false
+        val wasBlackScreen = screensaverOverlay.getStage() >= 2 || hardwareBacklightOff || launcherPrefs.consumePendingLoginOnWake()
+        resumeTelemetryAfterWake()
+        setHardwareBacklightOff(false)
         screensaverOverlay.setStage(0)
         setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        enableImmersiveFullscreen()
         lastUserInteractionMs = System.currentTimeMillis()
         launcherPrefs.markActiveNow()
         if (wasBlackScreen && launcherPrefs.getLoginTimeoutMinutes() >= 0) {
             showScreen(ScreenMode.PROFILE_PICKER)
+        } else if (screenMode == ScreenMode.ACTIVE_ROW) {
+            if (auroraMode && ::auroraView.isInitialized) auroraView.resumeLoop()
+            if (drumMode && ::drumView.isInitialized) drumView.resumeLoop()
+        } else if (isInForeground) {
+            wallpaperView.resumeWallpaper()
         }
     }
 
     /**
-     * Truly turns off the console display & backlight via Magisk su (KEYCODE_SLEEP = 223)
-     * once the 5-minute screensaver phase finishes (15 minutes total idle).
+     * Ensures native Android sleep settings (stay_on_while_plugged_in=0 and 5-min screen_off_timeout)
+     * so releasing FLAG_KEEP_SCREEN_ON at minute 10 cleanly sleeps the display at minute 15.
      */
-    private fun putMonitorToSleepViaSu() {
+    private fun ensureNativeSleepSettingsViaSu() {
         Thread({
             try {
-                Runtime.getRuntime().exec(arrayOf("su", "-c", "input keyevent 223")).waitFor()
+                Runtime.getRuntime().exec(
+                    arrayOf(
+                        "su",
+                        "-c",
+                        "settings put global stay_on_while_plugged_in 0 && settings put system screen_off_timeout 300000"
+                    )
+                ).waitFor()
             } catch (_: Throwable) {
-                // Fallback: black overlay + cleared FLAG_KEEP_SCREEN_ON already active
             }
-        }, "RowDeckMonitorSleep").apply {
+        }, "RowDeckSleepSettings").apply {
             isDaemon = true
             start()
         }
@@ -624,7 +722,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         enableImmersiveFullscreen()
         isInForeground = true
-        monitorSleepDispatched = false
+        resumeTelemetryAfterWake()
+        setHardwareBacklightOff(false)
         lastUserInteractionMs = System.currentTimeMillis()
         if (::screensaverOverlay.isInitialized && screensaverOverlay.getStage() > 0) {
             screensaverOverlay.setStage(0)
@@ -654,6 +753,8 @@ class MainActivity : AppCompatActivity() {
                 refreshProfilePicker()
             } else if (screenMode == ScreenMode.ACTIVE_ROW && auroraMode && ::auroraView.isInitialized) {
                 auroraView.resumeLoop()
+            } else if (screenMode == ScreenMode.ACTIVE_ROW && drumMode && ::drumView.isInitialized) {
+                drumView.resumeLoop()
             }
         }
 
@@ -674,6 +775,9 @@ class MainActivity : AppCompatActivity() {
         if (::auroraView.isInitialized) {
             auroraView.pauseLoop()
         }
+        if (::drumView.isInitialized) {
+            drumView.pauseLoop()
+        }
         if (!ghostOverlayActive && !engine.isRacing) {
             handler.removeCallbacks(uiTick)
         }
@@ -684,6 +788,7 @@ class MainActivity : AppCompatActivity() {
         isInForeground = false
         ghostOverlayActive = false
         videoWorkoutActive = false
+        setHardwareBacklightOff(false)
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Throwable) {
@@ -696,6 +801,9 @@ class MainActivity : AppCompatActivity() {
         }
         if (::coachView.isInitialized) {
             coachView.releaseAudio()
+        }
+        if (::drumView.isInitialized) {
+            drumView.releaseAudio()
         }
         MediaGhostOverlayService.hide(this)
         LiveTelemetryBus.onDriveForceSample = null
@@ -764,7 +872,8 @@ class MainActivity : AppCompatActivity() {
         when (mode) {
             ScreenMode.PROFILE_PICKER -> {
                 if (::auroraView.isInitialized) auroraView.pauseLoop()
-                if ((chaseMode || auroraMode) && activeCircuit == null) serial.setDrag(manualTargetDrag)
+                if (::drumView.isInitialized) drumView.pauseLoop()
+                if ((chaseMode || auroraMode || drumMode) && activeCircuit == null) serial.setDrag(manualTargetDrag)
                 wallpaperView.visibility = View.VISIBLE
                 profilePickerView.visibility = View.VISIBLE
                 homeDashboardView.visibility = View.GONE
@@ -774,7 +883,8 @@ class MainActivity : AppCompatActivity() {
             }
             ScreenMode.HOME -> {
                 if (::auroraView.isInitialized) auroraView.pauseLoop()
-                if ((chaseMode || auroraMode) && activeCircuit == null) serial.setDrag(manualTargetDrag)
+                if (::drumView.isInitialized) drumView.pauseLoop()
+                if ((chaseMode || auroraMode || drumMode) && activeCircuit == null) serial.setDrag(manualTargetDrag)
                 launcherPrefs.markActiveNow()
                 wallpaperView.visibility = View.VISIBLE
                 profilePickerView.visibility = View.GONE
@@ -791,6 +901,7 @@ class MainActivity : AppCompatActivity() {
                 homeDashboardView.visibility = View.GONE
                 activeRowRoot.visibility = View.VISIBLE
                 if (auroraMode && ::auroraView.isInitialized) auroraView.resumeLoop()
+                if (drumMode && ::drumView.isInitialized) drumView.resumeLoop()
             }
         }
     }
@@ -940,7 +1051,13 @@ class MainActivity : AppCompatActivity() {
             launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_coach")
             selectViewMode(4)
         }
-        topBar.addView(coachBtn, wrapEnd(8))
+        topBar.addView(coachBtn, wrapEnd(4))
+
+        drumBtn = pill("🥁", Color.parseColor("#1E293B"), Color.parseColor("#FDE68A")) {
+            launcherPrefs.recordCardUsed(currentProfile.name, LauncherPrefs.ROW_GAMES, "game_drum")
+            selectViewMode(5)
+        }
+        topBar.addView(drumBtn, wrapEnd(8))
 
         streakChip = pill("🔥 0d", Color.parseColor("#172554"), Color.parseColor("#FDE047")) {
             showHistoryDialog()
@@ -953,7 +1070,11 @@ class MainActivity : AppCompatActivity() {
         circuitBtn = pill("CIRCUIT ▾", Color.parseColor("#4C1D95"), Color.WHITE) { showCircuitPicker() }
         topBar.addView(circuitBtn, wrapEnd(6))
 
-        startStopBtn = pill("START ROW", Color.parseColor("#0284C7"), Color.WHITE) { toggleRow() }
+        startStopBtn = pill("▶ START ROW", Color.parseColor("#059669"), Color.WHITE) { toggleRow() }.apply {
+            textSize = 15f
+            setPadding(22, 10, 22, 10)
+            (background as? GradientDrawable)?.setStroke(2, Color.parseColor("#6EE7B7"))
+        }
         topBar.addView(startStopBtn, wrapEnd(6))
 
         iqBtn = pill("📊 IQ", Color.parseColor("#0284C7"), Color.WHITE) { toggleIqPanel() }
@@ -1136,6 +1257,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
         coachView = StrokeCoachView(this)
+        drumView = RiverDrumView(this).apply {
+            onRequestDrag = { targetDrag ->
+                if (drumMode && activeCircuit == null) {
+                    serial.setDrag(targetDrag)
+                }
+            }
+            onDynamicDragToggled = { enabled ->
+                if (!enabled && activeCircuit == null) {
+                    serial.setDrag(manualTargetDrag)
+                }
+            }
+            onStartSessionRequested = { _, label ->
+                if (activeCircuit == null) {
+                    applyGoal(RowGoal(RowGoal.GoalType.OPEN, label = label), clearCircuit = false)
+                }
+                if (!engine.isRacing) {
+                    toggleRow()
+                }
+            }
+            onFinishSessionRequested = { goalCompleted ->
+                if (engine.isRacing) {
+                    finishRowAndShowSummary(goalCompletedOverride = goalCompleted)
+                }
+            }
+        }
         canvasWrap.addView(waterView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -1156,11 +1302,16 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        canvasWrap.addView(drumView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
         waterView.visibility = View.GONE
         rocketView.visibility = View.VISIBLE
         chaseView.visibility = View.GONE
         auroraView.visibility = View.GONE
         coachView.visibility = View.GONE
+        drumView.visibility = View.GONE
 
         // Main arena row: full-bleed race canvas + collapsible right-hand Stroke IQ & Pro HR dock
         val arenaRow = LinearLayout(this).apply {
@@ -1297,6 +1448,16 @@ class MainActivity : AppCompatActivity() {
         // Row 2: Rowing Games
         val gameCards = listOf(
             HomeCardItem(
+                id = "game_drum",
+                icon = "🥁",
+                title = "River Drum",
+                subtitle = "Cedar drum rhythm • 4 river stages & 1:2 glide",
+                accentHex = "#D97706"
+            ) {
+                launcherPrefs.recordCardUsed(name, LauncherPrefs.ROW_GAMES, "game_drum")
+                launchGameView(5, autoStart = false)
+            },
+            HomeCardItem(
                 id = "game_coach",
                 icon = "🎓",
                 title = "Stroke Coach",
@@ -1419,6 +1580,23 @@ class MainActivity : AppCompatActivity() {
             ) {
                 recordSettingsCard("set_stroke_iq")
                 showPerformanceIndexDialog()
+            },
+            HomeCardItem(
+                id = "set_calibration",
+                icon = "🎛️",
+                title = "Calibration & Tuner",
+                subtitle = if (launcherPrefs.hasSlideCalibration()) {
+                    "Calibrated %.2fm • Peak %d%%".format(
+                        launcherPrefs.getCalibratedEngagedSpanM(),
+                        launcherPrefs.getTargetPeakPct()
+                    )
+                } else {
+                    "Live force curve, clutch slip & BT sync"
+                },
+                accentHex = "#38BDF8"
+            ) {
+                recordSettingsCard("set_calibration")
+                showCalibrationTunerDialog()
             },
             HomeCardItem(
                 id = "set_wallpaper",
@@ -1575,12 +1753,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolvePullToStartMode(mode: PullToStartMode): Int = when (mode) {
+        PullToStartMode.RIVER_DRUM -> 5
         PullToStartMode.AURORA -> 3
         PullToStartMode.FIGHTER -> 2
         PullToStartMode.ROCKET -> 0
         PullToStartMode.WATER -> 1
         PullToStartMode.LAST_USED, PullToStartMode.OFF -> {
             when (launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)) {
+                "game_drum" -> 5
                 "game_coach" -> 4
                 "game_aurora" -> 3
                 "game_fighter" -> 2
@@ -1593,6 +1773,7 @@ class MainActivity : AppCompatActivity() {
     private fun launchPreferredGameFromWorkout() {
         val lastGame = launcherPrefs.getLastUsedCardId(currentProfile.name, LauncherPrefs.ROW_GAMES)
         val mode = when (lastGame) {
+            "game_drum" -> 5
             "game_coach" -> 4
             "game_aurora" -> 3
             "game_fighter" -> 2
@@ -1699,6 +1880,63 @@ class MainActivity : AppCompatActivity() {
             .setView(ScrollView(this).apply { addView(container) })
             .setPositiveButton("Close", null)
             .show()
+    }
+
+    private fun applyCalibrationPrefsToEngine() {
+        if (!::strokeIqEngine.isInitialized || !::launcherPrefs.isInitialized) return
+        strokeIqEngine.forceEngageThresholdN = launcherPrefs.getForceEngageThresholdN()
+        strokeIqEngine.targetPeakPct = launcherPrefs.getTargetPeakPct()
+        strokeIqEngine.useCalibratedFullSlide = launcherPrefs.getUseCalibratedFullSlide()
+        strokeIqEngine.calibratedCatchPosM = launcherPrefs.getCalibratedCatchM()
+        strokeIqEngine.calibratedFinishPosM = launcherPrefs.getCalibratedFinishM()
+        strokeIqEngine.calibratedEngagedSpanM = launcherPrefs.getCalibratedEngagedSpanM()
+    }
+
+    private fun showCalibrationTunerDialog() {
+        applyCalibrationPrefsToEngine()
+        calibrationTunerOpen = true
+        var calDialog: AlertDialog? = null
+        val calView = RowerCalibrationView(
+            context = this,
+            prefs = launcherPrefs,
+            iqEngine = strokeIqEngine,
+            onCalibrationChanged = {
+                applyCalibrationPrefsToEngine()
+                if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+            },
+            onClose = { calDialog?.dismiss() }
+        )
+
+        calDialog = AlertDialog.Builder(this)
+            .setView(calView)
+            .create()
+        calDialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+        }
+        calDialog.setOnDismissListener {
+            calView.stopAndCleanup()
+            calibrationTunerOpen = false
+            applyCalibrationPrefsToEngine()
+            if (screenMode == ScreenMode.HOME) refreshHomeDashboard()
+            enableImmersiveFullscreen()
+        }
+        calDialog.show()
+        val dm = resources.displayMetrics
+        val targetWidth = (dm.widthPixels * 0.92f).toInt().coerceAtMost(1780)
+        calDialog.window?.apply {
+            setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
     }
 
     private fun showPullToStartDialog() {
@@ -1889,6 +2127,7 @@ class MainActivity : AppCompatActivity() {
         LiveTelemetryBus.publishRollingIndex(db.getRolling30DayIndex(profile.name))
         chaseView.setProfile(profile.name)
         auroraView.setProfile(profile.name)
+        drumView.setProfile(profile.name)
         applyCurrentWallpaper()
         refreshStreakChip()
         if (screenMode == ScreenMode.HOME) {
@@ -2665,6 +2904,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(gamesHeader)
 
         val gameChoices = listOf(
+            Triple("🥁  River Drum (Cadence Rhythm)", "Cedar drumbeats, 4 river stages & Stage 4 dynamic drag", 5 to "game_drum"),
             Triple("🎓  Stroke Coach (Form Lab)", "Giant force curve, big coaching tips & guided drills", 4 to "game_coach"),
             Triple("🌅  Aurora Chase", "Atmospheric side-scroller • evolving craft & HIIT flow", 3 to "game_aurora"),
             Triple("🛸  Rocket Fighter Chase", "3D sky islands, lasers & dynamic drag", 2 to "game_fighter"),
@@ -2898,6 +3138,22 @@ class MainActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
+    private fun styleStartStopButton(isRunning: Boolean) {
+        if (isRunning) {
+            startStopBtn.text = "🏁 FINISH ROW"
+            (startStopBtn.background as? GradientDrawable)?.apply {
+                setColor(Color.parseColor("#DC2626"))
+                setStroke(2, Color.parseColor("#FCA5A5"))
+            }
+        } else {
+            startStopBtn.text = "▶ START ROW"
+            (startStopBtn.background as? GradientDrawable)?.apply {
+                setColor(Color.parseColor("#059669"))
+                setStroke(2, Color.parseColor("#6EE7B7"))
+            }
+        }
+    }
+
     private fun toggleRow() {
         if (engine.isRacing) {
             finishRowAndShowSummary()
@@ -2910,12 +3166,11 @@ class MainActivity : AppCompatActivity() {
             simElapsedSec = 0.0
             simDistM = 0.0
             engine.startSession(currentProfile.name)
-            startStopBtn.text = "SAVE ROW"
-            (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B45309"))
+            styleStartStopButton(isRunning = true)
         }
     }
 
-    private fun finishRowAndShowSummary() {
+    private fun finishRowAndShowSummary(goalCompletedOverride: Boolean = false) {
         armedForFirstPull = false
         LiveTelemetryBus.setWaitingForFirstPull(false)
         val finalIq = strokeIqEngine.latestStrokeIq
@@ -2934,15 +3189,15 @@ class MainActivity : AppCompatActivity() {
             avgHr = avgHr,
             maxHr = maxHrVal,
             strokeIq = finalIq,
-            hrAnalytics = finalHr
+            hrAnalytics = finalHr,
+            goalCompletedOverride = goalCompletedOverride
         )
         summary?.rollingIndex?.let { LiveTelemetryBus.publishRollingIndex(it) }
         circuitWallClockStartMs = 0L
         if (activeCircuit != null) {
             serial.setDrag(manualTargetDrag)
         }
-        startStopBtn.text = "START ROW"
-        (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#0284C7"))
+        styleStartStopButton(isRunning = false)
         if (simEnabled) {
             simEnabled = false
             simBtn.text = "SIM"
@@ -2968,12 +3223,12 @@ class MainActivity : AppCompatActivity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0B192C"))
-            setPadding(28, 22, 28, 20)
+            setPadding(28, 18, 28, 14)
         }
 
         val headline = TextView(this).apply {
             text = if (summary.badges.isNotEmpty()) "MISSION COMPLETE, ${currentProfile.name.uppercase()}!" else "ROW SAVED"
-            textSize = 20f
+            textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#38BDF8"))
             gravity = Gravity.CENTER
@@ -2993,22 +3248,37 @@ class MainActivity : AppCompatActivity() {
                 calSuffix,
                 hrSuffix
             )
-            textSize = 15f
+            textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 14)
+            setPadding(0, 8, 0, 14)
         }
         body.addView(statsLine)
 
-        // Stroke IQ 3-Arc Performance Index Ring + Average Force Curve vs. Ideal
+        // Widescreen 2-column grid so all stats, HR, insights & awards fit cleanly with ZERO scrolling!
+        val columnsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val rightColWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        // Stroke IQ 3-Arc Performance Index Ring + Average Force Curve vs. Ideal (Left Column Top)
         val iq = summary.strokeIq
         val rolling = summary.rollingIndex
+        var hasLeftContent = false
+
         if (iq != null && iq.strokeSamplesCount >= 2) {
+            hasLeftContent = true
             val iqRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(12, 12, 12, 12)
+                setPadding(14, 12, 14, 12)
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#0F1E36"))
                     cornerRadius = 14f
@@ -3028,7 +3298,7 @@ class MainActivity : AppCompatActivity() {
             val ringView = PerformanceIndexRingView(this).apply {
                 setScores(ringOverall, ringPrec, ringPow, ringEnd, ringSub)
             }
-            iqRow.addView(ringView, LinearLayout.LayoutParams(190, 190).apply { marginEnd = 14 })
+            iqRow.addView(ringView, LinearLayout.LayoutParams(196, 196).apply { marginEnd = 16 })
 
             val rightCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -3042,7 +3312,7 @@ class MainActivity : AppCompatActivity() {
             }
             rightCol.addView(avgCurveView, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                118
+                122
             ).apply { bottomMargin = 8 })
 
             val prTags = buildList {
@@ -3065,71 +3335,72 @@ class MainActivity : AppCompatActivity() {
                         append("\nForm Fatigue ${"%+d".format(iq.formFatigueDelta)} • Pace Fade ${"%.1f".format(iq.paceDecouplingPct)}%")
                     }
                 }
-                textSize = 11.5f
+                textSize = 12f
                 fontFeatureSettings = "tnum"
                 setTextColor(Color.parseColor("#CBD5E1"))
             }
             rightCol.addView(breakdownText)
 
             iqRow.addView(rightCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            body.addView(iqRow, LinearLayout.LayoutParams(
+            leftCol.addView(iqRow, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 10 })
+            ).apply { bottomMargin = 12 })
 
             if (iq.coachingInsights.isNotEmpty()) {
                 val insightsCard = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(14, 10, 14, 10)
+                    setPadding(16, 12, 16, 12)
                     background = GradientDrawable().apply {
                         setColor(Color.parseColor("#11223B"))
-                        cornerRadius = 12f
+                        cornerRadius = 14f
                         setStroke(1, Color.parseColor("#38BDF8"))
                     }
                 }
                 val insHeader = TextView(this).apply {
                     text = "INSIGHTS ABOUT YOUR ROW"
-                    textSize = 11f
+                    textSize = 11.5f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Color.parseColor("#38BDF8"))
-                    setPadding(0, 0, 0, 4)
+                    setPadding(0, 0, 0, 6)
                 }
                 insightsCard.addView(insHeader)
                 for (tip in iq.coachingInsights) {
                     val tipView = TextView(this).apply {
                         text = "• $tip"
-                        textSize = 12.5f
+                        textSize = 13f
                         setTextColor(Color.WHITE)
-                        setPadding(0, 2, 0, 2)
+                        setPadding(0, 3, 0, 3)
                     }
                     insightsCard.addView(tipView)
                 }
-                body.addView(insightsCard, LinearLayout.LayoutParams(
+                rightColWrap.addView(insightsCard, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = 10 })
+                ).apply { bottomMargin = 12 })
             }
         }
 
-        // Pro Heart Rate Breakdown Card (when BLE HR strap was active)
+        // Pro Heart Rate Breakdown Card (Left Column Bottom)
         val hrA = summary.hrAnalytics
         if (hrA != null && (hrA.avgHr > 0 || hrA.totalZoneSeconds > 0)) {
+            hasLeftContent = true
             val hrCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(14, 10, 14, 10)
+                setPadding(14, 12, 14, 12)
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#1A1426"))
-                    cornerRadius = 12f
+                    cornerRadius = 14f
                     setStroke(1, Color.parseColor("#F43F5E"))
                 }
             }
             val hrTitle = TextView(this).apply {
                 val maxPct = ((hrA.maxHrObserved * 100.0) / hrA.maxHr.coerceAtLeast(130)).toInt()
                 text = "♥ HEART RATE ANALYTICS  •  Avg ${hrA.avgHr} / Max ${hrA.maxHrObserved} bpm (${maxPct}% of ${hrA.maxHr})"
-                textSize = 11.5f
+                textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#FDA4AF"))
-                setPadding(0, 0, 0, 6)
+                setPadding(0, 0, 0, 8)
             }
             hrCard.addView(hrTitle)
 
@@ -3138,8 +3409,8 @@ class MainActivity : AppCompatActivity() {
             }
             hrCard.addView(zBar, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                12
-            ).apply { bottomMargin = 6 })
+                14
+            ).apply { bottomMargin = 8 })
 
             val totZ = hrA.totalZoneSeconds.coerceAtLeast(1)
             val zonePctLine = (0 until 5).joinToString("  •  ") { idx ->
@@ -3151,43 +3422,68 @@ class MainActivity : AppCompatActivity() {
                 val driftTxt = if (kotlin.math.abs(hrA.cardiacDriftPct) >= 0.5) "  •  Drift %+.1f%%".format(hrA.cardiacDriftPct) else ""
                 val effPart = "Efficiency %.2f W/bpm  •  Load %.0f TRIMP".format(hrA.wattsPerBeat, hrA.trimpScore)
                 text = "$zonePctLine\n$effPart$driftTxt$hrvTxt"
-                textSize = 11.5f
+                textSize = 12f
                 fontFeatureSettings = "tnum"
                 setTextColor(Color.parseColor("#E2E8F0"))
             }
             hrCard.addView(hrMeta)
-            body.addView(hrCard, LinearLayout.LayoutParams(
+            leftCol.addView(hrCard, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 10 })
+            ))
         }
 
+        // Awards Earned Card (Right Column Bottom)
+        val awardsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 12, 16, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F1E36"))
+                cornerRadius = 14f
+                setStroke(1, Color.parseColor("#1E3A5F"))
+            }
+        }
         if (summary.badges.isNotEmpty()) {
             val awardsTitle = TextView(this).apply {
                 text = "AWARDS EARNED (${summary.badges.size})"
-                textSize = 11f
+                textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#94A3B8"))
                 gravity = Gravity.CENTER
                 setPadding(0, 0, 0, 8)
             }
-            body.addView(awardsTitle)
+            awardsCard.addView(awardsTitle)
 
-            for (badge in summary.badges) {
-                val chip = TextView(this).apply {
-                    text = "${badge.icon}  ${badge.title}"
-                    textSize = 15f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
-                    setPadding(18, 10, 18, 10)
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#162844"))
-                        cornerRadius = 12f
-                        setStroke(2, Color.parseColor(badge.colorHex))
-                    }
+            // Arrange badges cleanly in 2-column rows when there are 2+ awards so everything stays super compact
+            val badgePairs = summary.badges.chunked(2)
+            for (pair in badgePairs) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
-                body.addView(chip, LinearLayout.LayoutParams(
+                for ((idx, badge) in pair.withIndex()) {
+                    val chip = TextView(this).apply {
+                        text = "${badge.icon}  ${badge.title}"
+                        textSize = 14.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        setPadding(14, 10, 14, 10)
+                        background = GradientDrawable().apply {
+                            setColor(Color.parseColor("#162844"))
+                            cornerRadius = 12f
+                            setStroke(2, Color.parseColor(badge.colorHex))
+                        }
+                    }
+                    row.addView(chip, LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply {
+                        if (idx == 0 && pair.size > 1) marginEnd = 8
+                    })
+                }
+                awardsCard.addView(row, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = 8 })
@@ -3195,28 +3491,127 @@ class MainActivity : AppCompatActivity() {
         } else {
             val encourager = TextView(this).apply {
                 text = "Solid session logged! Keep pushing to unlock Beat Avg & Beat Yesterday medals."
-                textSize = 13f
+                textSize = 13.5f
                 setTextColor(Color.parseColor("#CBD5E1"))
                 gravity = Gravity.CENTER
-                setPadding(0, 4, 0, 10)
+                setPadding(6, 10, 6, 10)
             }
-            body.addView(encourager)
+            awardsCard.addView(encourager)
+        }
+        rightColWrap.addView(awardsCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        if (hasLeftContent) {
+            columnsRow.addView(leftCol, LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1.15f
+            ).apply { marginEnd = 16 })
+            columnsRow.addView(rightColWrap, LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                0.85f
+            ))
+            body.addView(columnsRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+        } else {
+            body.addView(rightColWrap, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
         }
 
-        val footer = TextView(this).apply {
+        // Wrap widescreen body + pinned bottom footer bar (Streak on left + AWESOME! button on right)
+        var missionDialog: AlertDialog? = null
+        val dialogRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0B192C"))
+                cornerRadius = 22f
+                setStroke(2, Color.parseColor("#1E3A5F"))
+            }
+            clipToOutline = true
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            addView(body)
+        }
+        dialogRoot.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        val footerBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#081324"))
+            setPadding(28, 12, 28, 14)
+        }
+        val streakFooter = TextView(this).apply {
             text = "🔥 Streak: ${summary.streakDays} day(s)   •   7-Day Total: %.0f m".format(summary.weeklyMeters)
-            textSize = 13f
+            textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#FDE047"))
-            gravity = Gravity.CENTER
-            setPadding(0, 10, 0, 0)
         }
-        body.addView(footer)
+        footerBar.addView(streakFooter, LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ).apply { marginEnd = 16 })
 
-        AlertDialog.Builder(this)
-            .setView(ScrollView(this).apply { addView(body) })
-            .setPositiveButton("Awesome!", null)
-            .show()
+        val awesomeBtn = TextView(this).apply {
+            text = "AWESOME!"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(46, 13, 46, 13)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#059669"))
+                cornerRadius = 14f
+                setStroke(2, Color.parseColor("#6EE7B7"))
+            }
+            setOnClickListener { missionDialog?.dismiss() }
+        }
+        footerBar.addView(awesomeBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        dialogRoot.addView(footerBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        missionDialog = AlertDialog.Builder(this)
+            .setView(dialogRoot)
+            .create()
+        missionDialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+        }
+        missionDialog.setOnDismissListener { enableImmersiveFullscreen() }
+        missionDialog.show()
+        // Expand dialog to 86% of the 22" widescreen width so everything fits in one view!
+        val dm = resources.displayMetrics
+        val targetWidth = (dm.widthPixels * 0.86f).toInt().coerceAtMost(1680)
+        missionDialog.window?.apply {
+            setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
     }
 
     private fun showPerformanceIndexDialog() {
@@ -3277,39 +3672,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectViewMode(mode: Int) {
-        val wasDynamicGame = chaseMode || auroraMode
+        val wasDynamicGame = chaseMode || auroraMode || drumMode
+        if (auroraMode && mode != 3 && ::auroraView.isInitialized) auroraView.pauseLoop()
+        if (drumMode && mode != 5 && ::drumView.isInitialized) drumView.pauseLoop()
         when (mode) {
             0 -> {
                 chaseMode = false
                 auroraMode = false
                 coachMode = false
+                drumMode = false
                 verticalMode = true
                 rocketView.visibility = View.VISIBLE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.GONE
                 auroraView.visibility = View.GONE
                 coachView.visibility = View.GONE
+                drumView.visibility = View.GONE
             }
             1 -> {
                 chaseMode = false
                 auroraMode = false
                 coachMode = false
+                drumMode = false
                 verticalMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.VISIBLE
                 chaseView.visibility = View.GONE
                 auroraView.visibility = View.GONE
                 coachView.visibility = View.GONE
+                drumView.visibility = View.GONE
             }
             2 -> {
                 chaseMode = true
                 auroraMode = false
                 coachMode = false
+                drumMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.VISIBLE
                 auroraView.visibility = View.GONE
                 coachView.visibility = View.GONE
+                drumView.visibility = View.GONE
                 chaseView.setProfile(currentProfile.name)
                 chaseView.resetRun()
             }
@@ -3317,30 +3720,50 @@ class MainActivity : AppCompatActivity() {
                 chaseMode = false
                 auroraMode = true
                 coachMode = false
+                drumMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.GONE
                 auroraView.visibility = View.VISIBLE
                 coachView.visibility = View.GONE
+                drumView.visibility = View.GONE
                 auroraView.setProfile(currentProfile.name)
                 auroraView.resetRun()
+                if (screenMode == ScreenMode.ACTIVE_ROW) auroraView.resumeLoop()
             }
             4 -> {
                 chaseMode = false
                 auroraMode = false
                 coachMode = true
+                drumMode = false
                 rocketView.visibility = View.GONE
                 waterView.visibility = View.GONE
                 chaseView.visibility = View.GONE
                 auroraView.visibility = View.GONE
                 coachView.visibility = View.VISIBLE
+                drumView.visibility = View.GONE
+            }
+            5 -> {
+                chaseMode = false
+                auroraMode = false
+                coachMode = false
+                drumMode = true
+                rocketView.visibility = View.GONE
+                waterView.visibility = View.GONE
+                chaseView.visibility = View.GONE
+                auroraView.visibility = View.GONE
+                coachView.visibility = View.GONE
+                drumView.visibility = View.VISIBLE
+                drumView.setProfile(currentProfile.name)
+                drumView.resetRun()
+                if (screenMode == ScreenMode.ACTIVE_ROW) drumView.resumeLoop()
             }
         }
         if (::activeIqPanel.isInitialized) {
             // Stroke Coach already fills the 22" canvas with giant force curve & live biomechanics
             activeIqPanel.visibility = if (coachMode) View.GONE else if (showIqPanel) View.VISIBLE else View.GONE
         }
-        if (wasDynamicGame && !chaseMode && !auroraMode && activeCircuit == null) {
+        if (wasDynamicGame && !chaseMode && !auroraMode && !drumMode && activeCircuit == null) {
             serial.setDrag(manualTargetDrag)
         }
         (rocketBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 0) "#0284C7" else "#1E293B"))
@@ -3353,6 +3776,8 @@ class MainActivity : AppCompatActivity() {
         auroraBtn.setTextColor(Color.parseColor(if (mode == 3) "#FFFFFF" else "#FDE68A"))
         (coachBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 4) "#0284C7" else "#1E293B"))
         coachBtn.setTextColor(Color.parseColor(if (mode == 4) "#FFFFFF" else "#7DD3FC"))
+        (drumBtn.background as? GradientDrawable)?.setColor(Color.parseColor(if (mode == 5) "#B45309" else "#1E293B"))
+        drumBtn.setTextColor(Color.parseColor(if (mode == 5) "#FFFFFF" else "#FDE68A"))
     }
 
     private fun toggleIqPanel() {
@@ -3374,8 +3799,7 @@ class MainActivity : AppCompatActivity() {
             resetAwardTrackers()
             if (!engine.isRacing) {
                 engine.startSession(currentProfile.name)
-                startStopBtn.text = "SAVE ROW"
-                (startStopBtn.background as? GradientDrawable)?.setColor(Color.parseColor("#B45309"))
+                styleStartStopButton(isRunning = true)
             }
         }
         simBtn.text = if (simEnabled) "SIM ON" else "SIM"

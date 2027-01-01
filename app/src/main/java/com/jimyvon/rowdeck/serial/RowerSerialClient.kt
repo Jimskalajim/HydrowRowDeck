@@ -57,6 +57,7 @@ class RowerSerialClient(
     @Volatile private var activePortPath: String = CANDIDATE_PORTS.first()
     @Volatile private var protocolMode: SerialProtocolMode = SerialProtocolMode.AUTO
     @Volatile private var lastHealthQueryMonoMs: Long = 0L
+    @Volatile private var streamPausedForSleep: Boolean = false
 
     // Drag command verification state
     @Volatile private var pendingDragTarget: Int = -1
@@ -247,6 +248,40 @@ class RowerSerialClient(
             start()
         }
         return true
+    }
+
+    /**
+     * Pauses the brake controller's continuous 120 Hz telemetry stream (`Cm 0`) right before
+     * Android enters deep sleep so UART1 stays silent and `UARTIRQ` doesn't bounce the screen awake.
+     */
+    fun pauseTelemetryStream() {
+        streamPausedForSleep = true
+        sendCommand("Cm 0")
+    }
+
+    /**
+     * Resumes continuous brake telemetry (`Cm 1`, `Cs`, `Ql`) immediately when the display wakes.
+     */
+    fun resumeTelemetryStream() {
+        streamPausedForSleep = false
+        Thread({
+            writeCommandSync("Cm 1")
+            try {
+                Thread.sleep(50L)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            writeCommandSync("Cs")
+            try {
+                Thread.sleep(50L)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            writeCommandSync("Ql")
+        }, "RowerSerialResume").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     /**
@@ -592,7 +627,7 @@ class RowerSerialClient(
 
     /** On older `Di`/`Ds` integer firmware, poll controller health (`Ch\n\r`) every 30 seconds. */
     private fun maybeSendV1HealthQuery() {
-        if (protocolMode != SerialProtocolMode.V1_INTEGER || replaying.get()) return
+        if (protocolMode != SerialProtocolMode.V1_INTEGER || replaying.get() || streamPausedForSleep) return
         val nowMono = SystemClock.elapsedRealtime()
         if (lastHealthQueryMonoMs == 0L || nowMono - lastHealthQueryMonoMs >= HEALTH_QUERY_INTERVAL_MS) {
             lastHealthQueryMonoMs = nowMono
@@ -731,14 +766,15 @@ class RowerSerialClient(
             nowMono = nowMono
         )
 
-        // Stream ~120 Hz force-curve sample directly into StrokeIqEngine
+        // Stream ~120 Hz force-curve sample directly into StrokeIqEngine (including rawPosM in meters for clutch-slip calibration!)
         LiveTelemetryBus.emitDriveForceSample(
             posNorm = latestHandlePosNorm,
             force = handleForce.toFloat(),
             driveWatts = lastInstantDriveWatts,
             isDriving = isDrivingNow,
             strokeCount = strokeCount,
-            nowMs = nowWall
+            nowMs = nowWall,
+            rawPosM = handlePosM?.toFloat() ?: Float.NaN
         )
 
         // Publish 60 Hz handle state for silky 1:1 oar & craft animation without allocations
@@ -769,13 +805,16 @@ class RowerSerialClient(
                 windowPeakDriveWatts = cleanDriveWatts
             }
 
-            // Per-packet calorie & active-watt accumulation
-            val instantPacketWatts = when {
-                cleanDriveWatts >= 3.0 -> cleanDriveWatts
-                smoothedSpeedMps >= 0.4 -> (2.80 * smoothedSpeedMps * smoothedSpeedMps * smoothedSpeedMps).coerceIn(0.0, 1500.0)
-                else -> 0.0
+            // Per-packet calorie & active-watt accumulation using true continuous ergometer pace power
+            // (2.80 * v^3 matches the /500m split without raw 8ms pull-phase spikes inflating Avg W!)
+            val paceWatts = if (smoothedSpeedMps >= 0.4) {
+                (2.80 * smoothedSpeedMps * smoothedSpeedMps * smoothedSpeedMps).coerceIn(0.0, 1500.0)
+            } else if (lastStrokeWatts >= 5.0 && strokePhase != StrokePhase.IDLE) {
+                lastStrokeWatts.coerceIn(0.0, 1500.0)
+            } else {
+                0.0
             }
-            accumulateCaloriesAndAvgWatts(instantPacketWatts, dtPacketSec)
+            accumulateCaloriesAndAvgWatts(paceWatts, dtPacketSec)
         }
 
         // Emit smooth UI metrics at ~10 Hz
@@ -839,11 +878,9 @@ class RowerSerialClient(
             applyCumulativeDistanceSample(dsDist)
         }
 
-        if (dsWatts != null && dsWatts in 1.0..2000.0) {
+        if (dsWatts != null && dsWatts in 1.0..1500.0) {
             lastStrokeWatts = dsWatts
-            if (heldStrokePeakWatts < dsWatts) {
-                heldStrokePeakWatts = dsWatts
-            }
+            heldStrokePeakWatts = dsWatts
             if (dsWatts.toInt() > sessionPeakWatts) {
                 sessionPeakWatts = dsWatts.toInt()
             }
@@ -954,7 +991,8 @@ class RowerSerialClient(
             driveWatts = lastInstantDriveWatts,
             isDriving = isDrivingNow,
             strokeCount = strokeCount,
-            nowMs = nowWall
+            nowMs = nowWall,
+            rawPosM = handlePosM.toFloat()
         )
 
         if (nowMono - lastHandleEmitMonoMs >= 16L) {
@@ -1108,13 +1146,10 @@ class RowerSerialClient(
                 heldStrokePeakWatts = currentStrokePeakWatts
             }
         } else if (wasDriving) {
-            // FINISH transition (end of drive -> lock stroke peak watts to hold through recovery!)
+            // FINISH transition (end of drive -> hold stroke peak envelope, while sessionPeakWatts tracks smoothed/ds2 watts)
             strokePhase = StrokePhase.FINISH
             if (currentStrokePeakWatts >= 5.0) {
                 heldStrokePeakWatts = currentStrokePeakWatts
-                if (heldStrokePeakWatts.toInt() > sessionPeakWatts) {
-                    sessionPeakWatts = heldStrokePeakWatts.toInt()
-                }
             }
             if (handlePosM != null) {
                 liveFinishPosM = handlePosM
@@ -1157,18 +1192,21 @@ class RowerSerialClient(
             currentSpm = 0
         }
 
-        // Hold each stroke's peak drive watts throughout recovery so readout stays steady between strokes!
+        // Use smooth split-consistent ergometer power (2.80 * v^3) blended with verified per-stroke
+        // ds2 average watts so raw 8ms handle spikes never blow up live power or Peak Watts!
         val cruiseWatts = if (smoothedSpeedMps >= 0.25) {
             (2.80 * smoothedSpeedMps * smoothedSpeedMps * smoothedSpeedMps).coerceIn(10.0, 1500.0)
         } else {
             0.0
         }
-        val activeStrokePeak = when (strokePhase) {
-            StrokePhase.CATCH, StrokePhase.DRIVE -> max(currentStrokePeakWatts, windowPeakDriveWatts)
-            StrokePhase.FINISH, StrokePhase.RECOVERY -> heldStrokePeakWatts
-            StrokePhase.IDLE -> 0.0
+        val smoothStrokeWatts = when {
+            strokePhase == StrokePhase.IDLE && cruiseWatts < 10.0 -> 0.0
+            cruiseWatts >= 10.0 && lastStrokeWatts >= 10.0 -> (cruiseWatts * 0.65 + lastStrokeWatts * 0.35)
+            cruiseWatts >= 10.0 -> cruiseWatts
+            lastStrokeWatts >= 10.0 -> lastStrokeWatts
+            else -> 0.0
         }
-        val displayWatts = max(activeStrokePeak, cruiseWatts).toInt().coerceIn(0, 1500)
+        val displayWatts = smoothStrokeWatts.toInt().coerceIn(0, 1500)
         estimatedWatts = displayWatts
         if (displayWatts > sessionPeakWatts) {
             sessionPeakWatts = displayWatts
